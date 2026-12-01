@@ -1,6 +1,6 @@
 # 01 Monorepo skeleton and core date/sort helpers
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 pnpm monorepo per `docs/architecture.md` (Stack): `packages/core`, `apps/server`, `apps/desktop` (empty placeholder package is fine), TypeScript strict, vitest, root scripts `test`, `typecheck`, `dev:server`, `dev:desktop`.
