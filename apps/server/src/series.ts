@@ -1,6 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { addDays, keyAfter, scheduledDates, today as localToday, windowEnd, type LocalDate } from "@todo/core";
+import {
+  addDays,
+  keyAfter,
+  scheduledDates,
+  SERIES_COPIED_FIELDS,
+  SERIES_PROPAGATED_FIELDS as PROPAGATED,
+  today as localToday,
+  windowEnd,
+  type LocalDate,
+  type OverriddenField,
+  type SeriesCopiedField,
+} from "@todo/core";
 import { writeRow, type SeriesHook, type SeriesRow } from "./sync.ts";
 
 // Series changes: docs/architecture.md > Series changes, ADR 0002.
@@ -23,8 +34,6 @@ export function seriesHook({ now = () => new Date() }: SeriesHookOptions = {}): 
   };
 }
 
-/** Series fields copied to instances that don't override them. */
-const PROPAGATED = ["description", "start_time", "duration_min", "category_id", "overdue_behavior"] as const;
 /** Fields that decide which dates the series produces. */
 const RULE_FIELDS = new Set(["rule_type", "weekdays", "monthly_ordinal", "anchor_week", "start_date"]);
 
@@ -33,7 +42,8 @@ interface InstanceRow {
   version: number;
   field_versions: Record<string, number>;
   series_date: LocalDate;
-  overridden_fields: string[];
+  /** Fields the user changed, `done` and `sort_key` included: any entry keeps it through a rule change. */
+  overridden_fields: OverriddenField[];
   deleted_at: Date | null;
   deleted_by: "user" | "system" | null;
   done: boolean;
@@ -130,15 +140,8 @@ async function deleteInstances(client: pg.PoolClient, userId: string, seriesId: 
 }
 
 /** The fields an instance copies from its series. */
-function instanceFields(series: SeriesRow) {
-  return {
-    title: series.title,
-    description: series.description,
-    start_time: series.start_time,
-    duration_min: series.duration_min,
-    category_id: series.category_id,
-    overdue_behavior: series.overdue_behavior,
-  };
+function instanceFields(series: SeriesRow): Pick<SeriesRow, SeriesCopiedField> {
+  return Object.fromEntries(SERIES_COPIED_FIELDS.map((f) => [f, series[f]])) as Pick<SeriesRow, SeriesCopiedField>;
 }
 
 /**

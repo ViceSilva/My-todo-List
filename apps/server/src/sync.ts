@@ -1,13 +1,15 @@
 import type pg from "pg";
-import { OverridableField, type Entity, type Op, type OpResult, type PullResponse, type Series } from "@todo/core";
+import {
+  addOverrides,
+  ENTITY_TABLE as TABLE,
+  type Op,
+  type OpResult,
+  type OverriddenField,
+  type PullResponse,
+  type Series,
+} from "@todo/core";
 
 // Server side of docs/architecture.md > Sync protocol and Conflict rules (ADR 0001).
-
-const TABLE: Record<Entity, "todos" | "series" | "categories"> = {
-  todo: "todos",
-  series: "series",
-  category: "categories",
-};
 
 /** Arbitrary key for the advisory lock that serializes every sync write. */
 const SYNC_LOCK = 4_000_404;
@@ -100,8 +102,6 @@ export interface ApplyHooks {
   onSeriesOp?: SeriesHook;
 }
 
-const OVERRIDABLE = new Set<string>(OverridableField.options);
-
 /** Applies one pushed op under the conflict rules. Call inside `withSyncTx`. */
 export async function applyOp(
   client: pg.PoolClient,
@@ -184,7 +184,14 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
     const conflict = op.base_version < (row.field_versions.done ?? 0);
     const done = conflict ? (row.done as boolean) || op.done : op.done;
     if (conflict && done !== op.done) return outcome("dropped", { dropped_fields: ["done"] });
-    await writeRow(client, table, row, { done });
+    const changes: Record<string, unknown> = { done };
+    if (row.series_id != null) {
+      // A user done change counts as touching the instance (ADR 0002), though it never propagates.
+      const current = row.overridden_fields as OverriddenField[];
+      const overrides = addOverrides(current, ["done"]);
+      if (overrides !== current) changes.overridden_fields = overrides;
+    }
+    await writeRow(client, table, row, changes);
     return outcome("applied", { before: row, changed: ["done"] });
   }
 
@@ -205,10 +212,9 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
 
   if ("category_id" in changes) changes.category_id = await liveCategory(client, userId, changes.category_id);
   if (isInstance) {
-    const current = row.overridden_fields as string[];
-    const overrides = new Set(current);
-    for (const f of changed) if (OVERRIDABLE.has(f)) overrides.add(f);
-    if (overrides.size > current.length) changes.overridden_fields = [...overrides];
+    const current = row.overridden_fields as OverriddenField[];
+    const overrides = addOverrides(current, changed);
+    if (overrides !== current) changes.overridden_fields = overrides;
   }
   await writeRow(client, table, row, changes);
   return outcome("applied", { before: row, changed, dropped_fields: dropped });

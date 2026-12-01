@@ -9,7 +9,18 @@ export interface HttpTransportOptions {
   fetch?: typeof fetch;
 }
 
-/** `Transport` over the server's `POST /sync/push` and `GET /sync/pull`. Throws on any non-2xx answer. */
+/** A non-2xx answer from the server; `status` 401 means the session is gone. */
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "HttpError";
+  }
+}
+
+/** `Transport` over the server's `POST /sync/push` and `GET /sync/pull`. Throws `HttpError` on any non-2xx answer. */
 export function httpTransport(opts: HttpTransportOptions): Transport {
   const doFetch = opts.fetch ?? fetch;
   const call = async (path: string, init: RequestInit = {}) => {
@@ -17,7 +28,7 @@ export function httpTransport(opts: HttpTransportOptions): Transport {
       ...init,
       headers: { authorization: `Bearer ${opts.token}`, ...(init.body ? { "content-type": "application/json" } : {}) },
     });
-    if (!res.ok) throw new Error(`${init.method ?? "GET"} ${path} failed: ${res.status}`);
+    if (!res.ok) throw new HttpError(`${init.method ?? "GET"} ${path} failed: ${res.status}`, res.status);
     return res.json();
   };
   return {

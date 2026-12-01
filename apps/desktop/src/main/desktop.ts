@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { LocalDateSchema, SyncEngine, httpTransport, type SocketLike } from "@todo/core";
+import { HttpError, LocalDateSchema, SyncEngine, httpTransport, type SocketLike } from "@todo/core";
 import type { DesktopApi, DesktopEvent, SessionInfo, SignInResult } from "../shared/api.ts";
 import { parseSettings, readSettings } from "../shared/settings.ts";
 import type { SqliteStorage } from "./sqliteStorage.ts";
@@ -37,8 +37,6 @@ interface Session {
   token: string;
 }
 
-const UNAUTHORIZED = / failed: 401$/;
-
 export function createDesktop(deps: DesktopDeps) {
   const doFetch = deps.fetch ?? fetch;
   let session: Session | null = null;
@@ -69,7 +67,7 @@ export function createDesktop(deps: DesktopDeps) {
 
   /** A 401 means the session was revoked or expired: sign out here too. */
   function onSyncError(err: unknown) {
-    if (session && err instanceof Error && UNAUTHORIZED.test(err.message)) {
+    if (session && err instanceof HttpError && err.status === 401) {
       forgetSession();
       deps.emit({ kind: "signed-out" });
     }

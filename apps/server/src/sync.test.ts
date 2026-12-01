@@ -356,7 +356,8 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
     await push({ entity: "todo", kind: "update", id: instance.id, base_version: 2, fields: { date: "2026-12-04" } });
     const row = (await pull()).todos.find((t) => t.id === instance.id)!;
     expect(row).toMatchObject({ date: "2026-12-04", description: "legs", series_date: "2026-12-02" });
-    expect([...row.overridden_fields].sort()).toEqual(["date", "description"]); // sort_key is not an override
+    // sort_key counts as a user change too (it keeps the instance through a rule change)
+    expect([...row.overridden_fields].sort()).toEqual(["date", "description", "sort_key"]);
   });
 
   it("does not record dropped fields as overrides", async () => {

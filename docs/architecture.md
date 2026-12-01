@@ -55,7 +55,7 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 - **No duplicates:** a unique index on (`series_id`, `series_date`) means an instance can only ever be created once. A user-deleted instance keeps its tombstone (`deleted_by = user`), which blocks regeneration.
 - **Ordering:** `sort_key` is a fractional index (a string that sorts between its neighbours). Dragging a todo rewrites only that todo's row, which keeps conflicts rare.
 - **Done state:** `field_versions.done` records the version at which the done state last changed. The conflict check uses it like any other field, with the done-wins rule on top.
-- **`overridden_fields`** lists the fields the user has changed on an instance (date, start_time, duration, category, description, overdue_behavior). Series edits skip those fields.
+- **`overridden_fields`** lists the fields the user has changed on an instance (date, start_time, duration, category, description, overdue_behavior, plus `done` and `sort_key`). Series edits skip the fields they would copy; `done` and `sort_key` are never copied from the series, so they are recorded only to mark the instance as touched, which keeps it through a rule change.
 
 ## Sync protocol
 
@@ -77,8 +77,9 @@ row already deleted             -> drop the op
 set_done:
   base_version >= fv.done       -> done = op.done        (no competing done change)
   else                          -> done = row.done OR op.done   (both changed: done wins)
+  applied to an instance        -> add done to overridden_fields
 update, for each field f in the op:
-  base_version >= fv[f]         -> apply f; for instances, add f to overridden_fields
+  base_version >= fv[f]         -> apply f; for instances, add f to overridden_fields (sort_key too)
   else                          -> drop f (the server changed it since; its value wins)
   category_id of a deleted category -> null (uncategorized)
 then: version += 1, seq = next, fv[f] = version for every field that changed

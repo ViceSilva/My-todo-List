@@ -1,11 +1,15 @@
 import { z } from "zod";
 import { Category, OverdueBehavior, Series, Todo } from "./schemas.ts";
+import type { Table } from "./storage.ts";
 
 // Sync protocol: docs/architecture.md > Sync protocol. A client queues ops in its
 // outbox and pushes them in order; the server applies each under the conflict rules.
 
 export const Entity = z.enum(["todo", "series", "category"]);
 export type Entity = z.infer<typeof Entity>;
+
+/** The table (server and client storage alike) that holds each entity's rows. */
+export const ENTITY_TABLE = { todo: "todos", series: "series", category: "categories" } as const satisfies Record<Entity, Table>;
 
 const T = Todo.shape;
 const S = Series.shape;

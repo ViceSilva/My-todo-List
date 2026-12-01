@@ -1,9 +1,10 @@
 import type { z } from "zod";
-import { OverridableField, type Category, type Series, type Todo } from "./schemas.ts";
+import { addOverrides, type Category, type Series, type Todo } from "./schemas.ts";
 import type { Rows, Storage, StorageTx, Table } from "./storage.ts";
 import {
   CategoryCreateFields,
   CategoryUpdateFields,
+  ENTITY_TABLE as TABLE,
   Op,
   PullResponse,
   PushResponse,
@@ -59,8 +60,6 @@ export interface EngineOptions {
   now?: () => Date;
 }
 
-const TABLE: Record<Entity, Table> = { todo: "todos", series: "series", category: "categories" };
-const OVERRIDABLE = new Set<string>(OverridableField.options);
 
 type UpdateOp = Extract<Op, { kind: "update" }>;
 type Sendable = { base: number; count: number };
@@ -407,13 +406,16 @@ async function applyLocal(tx: StorageTx, op: Op, now: Date): Promise<void> {
     }
     return;
   }
-  if (op.kind === "set_done") return tx.putRow("todos", { ...(row as Todo), done: op.done });
+  if (op.kind === "set_done") {
+    const todo = row as Todo;
+    const overridden_fields = todo.series_id !== null ? addOverrides(todo.overridden_fields, ["done"]) : todo.overridden_fields;
+    return tx.putRow("todos", { ...todo, done: op.done, overridden_fields });
+  }
 
   const next = { ...row, ...(op as UpdateOp).fields } as Rows[Table];
   if (op.entity === "todo" && (row as Todo).series_id !== null) {
     const todo = next as Todo;
-    const added = Object.keys(op.fields).filter((f) => OVERRIDABLE.has(f) && !todo.overridden_fields.includes(f as never));
-    todo.overridden_fields = [...todo.overridden_fields, ...(added as Todo["overridden_fields"])];
+    todo.overridden_fields = addOverrides(todo.overridden_fields, Object.keys(op.fields));
   }
   await tx.putRow(table, next as never);
 }

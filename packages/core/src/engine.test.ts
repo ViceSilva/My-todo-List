@@ -147,7 +147,14 @@ describe("edits", () => {
     const { engine, row } = await withTodo(serverTodo({ series_id: SERIES_ID, series_date: "2026-12-01" }));
     await expect(engine.editTodo(TODO_ID, { title: "x" })).rejects.toThrow(/instance/);
     await engine.editTodo(TODO_ID, { description: "x", sort_key: "a1" });
-    expect((await row())!.overridden_fields).toEqual(["description"]);
+    expect((await row())!.overridden_fields).toEqual(["description", "sort_key"]);
+  });
+
+  it("records a done toggle on a series instance as a user change", async () => {
+    const { engine, row } = await withTodo(serverTodo({ series_id: SERIES_ID, series_date: "2026-12-01" }));
+    await engine.toggleDone(TODO_ID);
+    await engine.toggleDone(TODO_ID);
+    expect((await row())!.overridden_fields).toEqual(["done"]);
   });
 });
 

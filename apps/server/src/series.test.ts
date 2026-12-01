@@ -209,6 +209,25 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
       ]);
     });
 
+    it("keeps non-matching instances the user marked done or reordered, still taking series field changes", async () => {
+      // Mon/Wed/Fri -> Mon only
+      const id = await createSeries({ rule_type: "weekdays", weekdays: [1, 3, 5] });
+      const rows = await instances(id);
+      const byDate = (d: string) => rows.find((t) => t.series_date === d)!;
+      const doneOne = byDate("2026-12-02"); // Wed
+      const movedOne = byDate("2026-12-04"); // Fri
+      await push({ entity: "todo", kind: "set_done", id: doneOne.id, base_version: doneOne.version, done: true });
+      await updateTodo(movedOne, { sort_key: "a0" }); // reordered within its day
+
+      await updateSeries(id, { weekdays: [1] });
+      await updateSeries(id, { description: "new notes" });
+      const after = await instances(id);
+      const at = (d: string) => after.find((t) => t.series_date === d)!;
+      expect(at("2026-12-02")).toMatchObject({ id: doneOne.id, deleted_at: null, done: true, description: "new notes" });
+      expect(at("2026-12-04")).toMatchObject({ id: movedOne.id, deleted_at: null, sort_key: "a0", description: "new notes" });
+      expect(at("2026-12-09").deleted_by).toBe("system"); // untouched Wed still dropped
+    });
+
     it("revives a system tombstone when the rule produces its date again, but never a user one", async () => {
       const id = await createSeries({ rule_type: "weekdays", weekdays: [3] });
       const rows = await instances(id);

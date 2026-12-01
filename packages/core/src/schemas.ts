@@ -70,6 +70,29 @@ export const OverridableField = z.enum([
 ]);
 export type OverridableField = z.infer<typeof OverridableField>;
 
+/**
+ * What `overridden_fields` can list: the overridable fields, plus `done` and `sort_key`. Those
+ * two never come from the series, but a user change to them still counts as touching the
+ * instance, so a rule change keeps it (ADR 0002).
+ */
+export const OverriddenField = z.enum([...OverridableField.options, "done", "sort_key"]);
+export type OverriddenField = z.infer<typeof OverriddenField>;
+const OVERRIDDEN = new Set<string>(OverriddenField.options);
+
+/** `current` plus the given changed fields that count as user overrides (same array if none are new). */
+export function addOverrides(current: OverriddenField[], changed: readonly string[]): OverriddenField[] {
+  const added = changed.filter((f): f is OverriddenField => OVERRIDDEN.has(f) && !current.includes(f as OverriddenField));
+  return added.length === 0 ? current : [...current, ...new Set(added)];
+}
+
+/** Fields an instance copies from its series when generated. */
+export const SERIES_COPIED_FIELDS = [...(Object.keys(todoFields) as (keyof typeof todoFields)[]), "overdue_behavior"] as const;
+export type SeriesCopiedField = (typeof SERIES_COPIED_FIELDS)[number];
+/** Series fields a series edit copies to instances that don't override them (the title goes everywhere instead). */
+export const SERIES_PROPAGATED_FIELDS = SERIES_COPIED_FIELDS.filter(
+  (f): f is Exclude<SeriesCopiedField, "title"> => f !== "title",
+);
+
 export const Todo = z.object({
   ...syncColumns,
   ...todoFields,
@@ -81,7 +104,7 @@ export const Todo = z.object({
   series_id: z.uuid().nullable(),
   /** Scheduled date: the date the rule produced; never changes. */
   series_date: LocalDateSchema.nullable(),
-  overridden_fields: z.array(OverridableField),
+  overridden_fields: z.array(OverriddenField),
   deleted_by: z.enum(["user", "system"]).nullable(),
 });
 export type Todo = z.infer<typeof Todo>;
