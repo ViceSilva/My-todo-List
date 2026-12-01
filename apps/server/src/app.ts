@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import rateLimit from "@fastify/rate-limit";
+import websocket from "@fastify/websocket";
 import type pg from "pg";
 import { z } from "zod";
 import {
@@ -12,11 +13,18 @@ import {
   type SessionUser,
 } from "./auth.ts";
 import { findUserByEmail } from "./users.ts";
+import { PullQuery, PushRequest, type OpResult } from "@todo/core";
+import { applyOp, currentSeq, pull, withSyncTx, type SeriesHook } from "./sync.ts";
+import { SyncHub } from "./syncHub.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
     /** Set on every route inside the authenticated scope. */
     auth: SessionUser;
+  }
+  interface FastifyInstance {
+    /** Notifies connected devices of a new seq; server jobs call it after their commits. */
+    syncHub: SyncHub;
   }
 }
 
@@ -27,6 +35,9 @@ export interface AppOptions {
   logger?: FastifyServerOptions["logger"];
   /** Behind Caddy, so the client IP comes from X-Forwarded-For. */
   trustProxy?: boolean;
+  /** Runs inside the push transaction after each applied series op (ticket 05: instances). */
+  onSeriesOp?: SeriesHook;
+  syncHub?: SyncHub;
 }
 
 /** Parses a request part with zod; failures become 400s via the error handler. */
@@ -58,6 +69,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   await app.register(rateLimit, { global: false });
+  await app.register(websocket);
+  const hub = opts.syncHub ?? new SyncHub();
+  app.decorate("syncHub", hub);
 
   app.get("/health", async () => ({ ok: true }));
 
@@ -102,6 +116,32 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const { id } = parse(SessionParams, req.params);
       const revoked = await revokeSession(pool, req.auth.userId, id);
       return reply.code(revoked ? 204 : 404).send();
+    });
+
+    authed.post("/sync/push", async (req) => {
+      const { ops } = parse(PushRequest, req.body);
+      const userId = req.auth.userId;
+      const results: OpResult[] = [];
+      // One transaction per op, in order, so a failure keeps earlier ops applied.
+      for (const op of ops) {
+        results.push(await withSyncTx(pool, (tx) => applyOp(tx, userId, op, { onSeriesOp: opts.onSeriesOp })));
+      }
+      const seq = await currentSeq(pool, userId);
+      if (results.some((r) => r.status === "applied")) hub.notify(userId, seq);
+      return { results, seq };
+    });
+
+    authed.get("/sync/pull", async (req) => {
+      const { since } = parse(PullQuery, req.query);
+      return pull(pool, req.auth.userId, since);
+    });
+
+    // Only announces new seqs; data still travels over push and pull.
+    authed.get("/sync/ws", { websocket: true }, async (socket, req) => {
+      const userId = req.auth.userId;
+      const remove = hub.add(userId, socket);
+      socket.on("close", remove);
+      socket.send(JSON.stringify({ type: "seq", seq: await currentSeq(pool, userId) }));
     });
   });
 

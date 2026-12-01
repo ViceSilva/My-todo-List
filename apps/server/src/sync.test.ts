@@ -1,0 +1,385 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type pg from "pg";
+import type { FastifyInstance } from "fastify";
+import type { z } from "zod";
+import { PullResponse, Op, type PushResponse, type Todo } from "@todo/core";
+import { buildApp } from "./app.ts";
+import type { SeriesHook, SeriesOpEvent } from "./sync.ts";
+import { createSession } from "./auth.ts";
+import { createUser } from "./users.ts";
+import { DATABASE_URL, freshDb } from "./testDb.ts";
+
+// Distributes over the op union; uses input types so create defaults stay optional.
+type OpInput = z.input<typeof Op> extends infer O ? (O extends unknown ? Omit<O, "op_id"> & { op_id?: string } : never) : never;
+
+describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
+  let pool: pg.Pool;
+  let app: FastifyInstance;
+  let token: string;
+
+  beforeAll(async () => {
+    pool = await freshDb();
+    const userId = await createUser(pool, "me@example.com", "pw");
+    token = await createSession(pool, userId, "test");
+    app = await buildApp({ pool });
+  });
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+  });
+
+  const auth = () => ({ authorization: `Bearer ${token}` });
+
+  async function push(...ops: OpInput[]): Promise<PushResponse> {
+    const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
+    const res = await app.inject({ method: "POST", url: "/sync/push", headers: auth(), payload });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  }
+
+  async function pull(since: number): Promise<PullResponse> {
+    const res = await app.inject({ method: "GET", url: `/sync/pull?since=${since}`, headers: auth() });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  }
+
+  async function cursor(): Promise<number> {
+    return (await pull(0)).seq;
+  }
+
+  async function todo(id: string): Promise<Todo> {
+    const row = (await pull(0)).todos.find((t) => t.id === id);
+    expect(row).toBeDefined();
+    return row!;
+  }
+
+  const newTodo = (fields: Record<string, unknown> = {}) => {
+    const id = randomUUID();
+    return {
+      id,
+      op: {
+        entity: "todo",
+        kind: "create",
+        id,
+        fields: { title: "Write report", date: "2026-11-30", sort_key: "a0", ...fields },
+      } as OpInput,
+    };
+  };
+
+  it("requires a session", async () => {
+    const res = await app.inject({ method: "GET", url: "/sync/pull?since=0" });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("creates a todo and pulls it back as a synced row", async () => {
+    const since = await cursor();
+    const { id, op } = newTodo({ description: "Q4" });
+    const res = await push(op);
+    expect(res.results[0]!.status).toBe("applied");
+    expect(res.seq).toBeGreaterThan(since);
+
+    const pulled = await pull(since);
+    expect(pulled.seq).toBe(res.seq);
+    expect(pulled.todos).toEqual([
+      expect.objectContaining({
+        id,
+        title: "Write report",
+        description: "Q4",
+        date: "2026-11-30",
+        done: false,
+        overdue_behavior: "move_forward",
+        version: 1,
+        deleted_at: null,
+        series_id: null,
+      }),
+    ]);
+    expect(pulled.todos[0]).not.toHaveProperty("user_id");
+  });
+
+  it("applies a retried op only once", async () => {
+    const { id, op } = newTodo();
+    const op_id = randomUUID();
+    await push({ ...op, op_id });
+    const rename: OpInput = { op_id: randomUUID(), entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Retry me" } };
+    const first = await push(rename);
+    const second = await push(rename);
+    expect(first.results[0]!.status).toBe("applied");
+    expect(second.results[0]!.status).toBe("skipped");
+    expect((await todo(id)).version).toBe(2);
+    expect((await push({ ...op, op_id })).results[0]!.status).toBe("skipped");
+  });
+
+  it("keeps the existing row when a create reuses its id", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    const again = await push({ ...op, fields: { ...(op as { fields: object }).fields, title: "Other" } } as OpInput);
+    expect(again.results[0]!.status).toBe("dropped");
+    expect((await todo(id)).title).toBe("Write report");
+  });
+
+  it("applies an update based on the current version and bumps version, seq and field versions", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    const before = await todo(id);
+    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { description: "new", date: null } });
+    const after = await todo(id);
+    expect(after).toMatchObject({ description: "new", date: null, version: 2 });
+    expect(after.seq).toBeGreaterThan(before.seq);
+    expect(after.field_versions).toMatchObject({ description: 2, date: 2 });
+  });
+
+  it("resolves a stale update field by field: only fields changed since the base version lose", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    // Another device (or rollover) moves the todo: version 2 changes only `date`.
+    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { date: "2026-12-01" } });
+    // This device, still on version 1, edited the date and the description offline.
+    const res = await push({
+      entity: "todo",
+      kind: "update",
+      id,
+      base_version: 1,
+      fields: { date: "2026-12-05", description: "written at 11 pm" },
+    });
+    expect(res.results[0]).toMatchObject({ status: "applied", dropped_fields: ["date"] });
+    expect(await todo(id)).toMatchObject({ date: "2026-12-01", description: "written at 11 pm", version: 3 });
+  });
+
+  it("drops a stale update whose every field lost, without bumping the version", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Server" } });
+    const res = await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Stale" } });
+    expect(res.results[0]).toMatchObject({ status: "dropped", dropped_fields: ["title"] });
+    expect(await todo(id)).toMatchObject({ title: "Server", version: 2 });
+  });
+
+  describe("delete", () => {
+    it("always wins, even when stale and over completion", async () => {
+      const { id, op } = newTodo();
+      await push(op);
+      await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
+      const res = await push({ entity: "todo", kind: "delete", id, base_version: 1 });
+      expect(res.results[0]!.status).toBe("applied");
+      const row = await todo(id);
+      expect(row.deleted_at).not.toBeNull();
+      expect(row).toMatchObject({ deleted_by: "user", version: 3 });
+    });
+
+    it("drops later ops on a deleted row", async () => {
+      const { id, op } = newTodo();
+      await push(op);
+      await push({ entity: "todo", kind: "delete", id, base_version: 1 });
+      const res = await push(
+        { entity: "todo", kind: "update", id, base_version: 2, fields: { title: "Too late" } },
+        { entity: "todo", kind: "set_done", id, base_version: 2, done: true },
+        { entity: "todo", kind: "delete", id, base_version: 2 },
+      );
+      expect(res.results.map((r) => r.status)).toEqual(["dropped", "dropped", "dropped"]);
+      expect(await todo(id)).toMatchObject({ title: "Write report", done: false, version: 2 });
+    });
+  });
+
+  describe("set_done", () => {
+    it("applies when no other done change happened since the base version", async () => {
+      const { id, op } = newTodo();
+      await push(op);
+      await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Renamed" } });
+      await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
+      expect(await todo(id)).toMatchObject({ done: true, version: 3, field_versions: { done: 3 } });
+      await push({ entity: "todo", kind: "set_done", id, base_version: 3, done: false });
+      expect((await todo(id)).done).toBe(false);
+    });
+
+    it("lets done win when both sides changed the done state", async () => {
+      const { id, op } = newTodo();
+      await push(op);
+      await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
+      // Stale device unchecks: the other device's check wins.
+      await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: false });
+      expect((await todo(id)).done).toBe(true);
+
+      // Server unchecked it since; the stale device's check wins.
+      await push({ entity: "todo", kind: "set_done", id, base_version: 2, done: false });
+      await push({ entity: "todo", kind: "set_done", id, base_version: 2, done: true });
+      expect((await todo(id)).done).toBe(true);
+    });
+  });
+
+  describe("categories", () => {
+    const newCategory = async () => {
+      const id = randomUUID();
+      await push({ entity: "category", kind: "create", id, fields: { name: "Work", color: "#3366ff" } });
+      return id;
+    };
+    const newSeries = (fields: Record<string, unknown> = {}) => {
+      const id = randomUUID();
+      return {
+        id,
+        op: {
+          entity: "series",
+          kind: "create",
+          id,
+          fields: { title: "Gym", rule_type: "workdays", start_date: "2026-11-30", ...fields },
+        } as OpInput,
+      };
+    };
+
+    it("deleting a category leaves its todos and series uncategorized, and they sync", async () => {
+      const categoryId = await newCategory();
+      const t = newTodo({ category_id: categoryId });
+      const s = newSeries({ category_id: categoryId });
+      await push(t.op, s.op);
+      const since = await cursor();
+
+      await push({ entity: "category", kind: "delete", id: categoryId, base_version: 1 });
+
+      const pulled = await pull(since);
+      expect(pulled.categories).toEqual([expect.objectContaining({ id: categoryId, deleted_at: expect.any(String) })]);
+      expect(pulled.todos).toEqual([expect.objectContaining({ id: t.id, category_id: null, version: 2 })]);
+      expect(pulled.series).toEqual([expect.objectContaining({ id: s.id, category_id: null, version: 2 })]);
+    });
+
+    it("an assignment to a deleted or unknown category becomes uncategorized", async () => {
+      const categoryId = await newCategory();
+      await push({ entity: "category", kind: "delete", id: categoryId, base_version: 1 });
+
+      const created = newTodo({ category_id: categoryId });
+      const s = newSeries({ category_id: randomUUID() });
+      const updated = newTodo();
+      await push(created.op, s.op, updated.op, {
+        entity: "todo",
+        kind: "update",
+        id: updated.id,
+        base_version: 1,
+        fields: { category_id: categoryId, description: "kept" },
+      });
+
+      expect((await todo(created.id)).category_id).toBeNull();
+      expect(await todo(updated.id)).toMatchObject({ category_id: null, description: "kept" });
+      expect((await pull(0)).series.find((x) => x.id === s.id)?.category_id).toBeNull();
+    });
+
+    it("follows the same field-by-field rules", async () => {
+      const id = await newCategory();
+      await push({ entity: "category", kind: "update", id, base_version: 1, fields: { color: "#000000" } });
+      await push({ entity: "category", kind: "update", id, base_version: 1, fields: { color: "#ffffff", name: "Job" } });
+      expect((await pull(0)).categories.find((c) => c.id === id)).toMatchObject({ name: "Job", color: "#000000" });
+    });
+  });
+
+  it("pulls rows in the shapes the core schemas define", async () => {
+    PullResponse.parse(await pull(0));
+  });
+});
+
+describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
+  let pool: pg.Pool;
+  let app: FastifyInstance;
+  let token: string;
+  const seen: SeriesOpEvent[] = [];
+
+  beforeAll(async () => {
+    pool = await freshDb();
+    const userId = await createUser(pool, "me@example.com", "pw");
+    token = await createSession(pool, userId, "test");
+    // Stands in for ticket 05: a series create generates one instance on its start date.
+    const onSeriesOp: SeriesHook = async (event) => {
+      seen.push(event);
+      if (event.op.kind !== "create") return;
+      const s = event.series;
+      await event.client.query(
+        `INSERT INTO todos (id, user_id, seq, title, date, sort_key, overdue_behavior, series_id, series_date)
+         VALUES (gen_random_uuid(), $1, nextval('sync_seq'), $2, $3, 'a0', $4, $5, $3)`,
+        [event.userId, s.title, s.start_date, s.overdue_behavior, s.id],
+      );
+    };
+    app = await buildApp({ pool, onSeriesOp });
+  });
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+  });
+
+  async function push(...ops: OpInput[]): Promise<PushResponse> {
+    const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
+    const res = await app.inject({
+      method: "POST",
+      url: "/sync/push",
+      headers: { authorization: `Bearer ${token}` },
+      payload,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  }
+  async function pull(): Promise<PullResponse> {
+    const res = await app.inject({ method: "GET", url: "/sync/pull?since=0", headers: { authorization: `Bearer ${token}` } });
+    return res.json();
+  }
+
+  async function newSeriesWithInstance() {
+    const seriesId = randomUUID();
+    await push({
+      entity: "series",
+      kind: "create",
+      id: seriesId,
+      fields: { title: "Gym", rule_type: "daily", start_date: "2026-12-02" },
+    });
+    const instance = (await pull()).todos.find((t) => t.series_id === seriesId)!;
+    expect(instance).toMatchObject({ title: "Gym", series_date: "2026-12-02", overridden_fields: [] });
+    return { seriesId, instance };
+  }
+
+  it("rejects an update that renames a series instance, applying none of it", async () => {
+    const { instance } = await newSeriesWithInstance();
+    const res = await push({
+      entity: "todo",
+      kind: "update",
+      id: instance.id,
+      base_version: instance.version,
+      fields: { title: "Renamed", description: "x" },
+    });
+    expect(res.results[0]).toMatchObject({ status: "rejected", reason: "instance_title" });
+    expect((await pull()).todos.find((t) => t.id === instance.id)).toMatchObject({ title: "Gym", description: null, version: 1 });
+  });
+
+  it("records instance field edits in overridden_fields", async () => {
+    const { instance } = await newSeriesWithInstance();
+    await push({
+      entity: "todo",
+      kind: "update",
+      id: instance.id,
+      base_version: 1,
+      fields: { date: "2026-12-03", description: "legs", sort_key: "b0" },
+    });
+    await push({ entity: "todo", kind: "update", id: instance.id, base_version: 2, fields: { date: "2026-12-04" } });
+    const row = (await pull()).todos.find((t) => t.id === instance.id)!;
+    expect(row).toMatchObject({ date: "2026-12-04", description: "legs", series_date: "2026-12-02" });
+    expect([...row.overridden_fields].sort()).toEqual(["date", "description"]); // sort_key is not an override
+  });
+
+  it("does not record dropped fields as overrides", async () => {
+    const { instance } = await newSeriesWithInstance();
+    await push({ entity: "todo", kind: "update", id: instance.id, base_version: 1, fields: { start_time: "07:00" } });
+    await push({ entity: "todo", kind: "update", id: instance.id, base_version: 1, fields: { start_time: "08:00" } });
+    expect((await pull()).todos.find((t) => t.id === instance.id)!.overridden_fields).toEqual(["start_time"]);
+  });
+
+  it("hands every applied series op to the series hook, inside the push transaction", async () => {
+    seen.length = 0;
+    const { seriesId } = await newSeriesWithInstance();
+    await push({ entity: "series", kind: "update", id: seriesId, base_version: 1, fields: { title: "Run" } });
+    await push({ entity: "series", kind: "update", id: seriesId, base_version: 1, fields: { title: "Stale" } }); // dropped
+    await push({ entity: "series", kind: "delete", id: seriesId, base_version: 2 });
+    await push({ entity: "series", kind: "update", id: seriesId, base_version: 3, fields: { title: "Too late" } }); // dropped
+
+    expect(seen.map((e) => [e.op.kind, e.changed])).toEqual([
+      ["create", expect.arrayContaining(["title", "rule_type", "start_date"])],
+      ["update", ["title"]],
+      ["delete", ["deleted_at"]],
+    ]);
+    expect(seen[1]!.series).toMatchObject({ id: seriesId, title: "Run", version: 2 });
+    expect(seen[1]!.before).toMatchObject({ title: "Gym", version: 1 });
+  });
+});

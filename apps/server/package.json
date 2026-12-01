@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.0",
+    "@fastify/websocket": "^11.3.7",
     "@todo/core": "workspace:*",
     "argon2": "^0.45.2",
     "fastify": "^5.12.8",
@@ -20,6 +21,8 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
-    "vitest": "^3.2.7"
+    "@types/ws": "^8.18.2",
+    "vitest": "^3.2.7",
+    "ws": "^8.23.1"
   }
 }

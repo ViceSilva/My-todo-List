@@ -1,0 +1,258 @@
+import type pg from "pg";
+import { OverridableField, type Entity, type Op, type OpResult, type PullResponse, type Series } from "@todo/core";
+
+// Server side of docs/architecture.md > Sync protocol and Conflict rules (ADR 0001).
+
+const TABLE: Record<Entity, "todos" | "series" | "categories"> = {
+  todo: "todos",
+  series: "series",
+  category: "categories",
+};
+
+/** Arbitrary key for the advisory lock that serializes every sync write. */
+const SYNC_LOCK = 4_000_404;
+
+/**
+ * Runs `fn` in a transaction that holds the sync write lock. Every write that takes
+ * a `seq` (pushes, server jobs) must go through here: serializing them makes rows
+ * commit in `seq` order, so a pull can never skip a row committed after its cursor.
+ */
+export async function withSyncTx<T>(pool: pg.Pool, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [SYNC_LOCK]);
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** The user's latest `seq` across every synced table (0 if none). */
+export async function currentSeq(db: pg.Pool | pg.PoolClient, userId: string): Promise<number> {
+  const { rows } = await db.query<{ seq: number }>(
+    `SELECT GREATEST(
+       (SELECT max(seq) FROM categories WHERE user_id = $1),
+       (SELECT max(seq) FROM series WHERE user_id = $1),
+       (SELECT max(seq) FROM todos WHERE user_id = $1),
+       0)::bigint AS seq`,
+    [userId],
+  );
+  return rows[0]!.seq;
+}
+
+/** Every row of the user's (tombstones included) with `seq > since`, and the new cursor. */
+export async function pull(pool: pg.Pool, userId: string, since: number): Promise<PullResponse> {
+  // Read in one snapshot so the cursor matches the rows returned.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const rowsOf = async (table: string) => {
+      const { rows } = await client.query(`SELECT * FROM ${table} WHERE user_id = $1 AND seq > $2 ORDER BY seq`, [
+        userId,
+        since,
+      ]);
+      return rows.map(({ user_id: _, ...row }) => row);
+    };
+    const categories = await rowsOf("categories");
+    const series = await rowsOf("series");
+    const todos = await rowsOf("todos");
+    const seq = Math.max(since, await currentSeq(client, userId));
+    await client.query("COMMIT");
+    return { seq, categories, series, todos } as PullResponse;
+  } finally {
+    client.release();
+  }
+}
+
+interface Row {
+  id: string;
+  version: number;
+  field_versions: Record<string, number>;
+  deleted_at: Date | null;
+  [column: string]: unknown;
+}
+
+/** A `series` row as read from Postgres. */
+export type SeriesRow = Omit<Series, "deleted_at"> & { deleted_at: Date | null };
+
+/** A series op the server applied, handed to the series hook inside the push transaction. */
+export interface SeriesOpEvent {
+  client: pg.PoolClient;
+  userId: string;
+  op: Extract<Op, { entity: "series" }>;
+  /** The series row before the op (null for a create). */
+  before: SeriesRow | null;
+  /** The series row after the op (version, field_versions and seq already bumped). */
+  series: SeriesRow;
+  /** Fields the op changed (`deleted_at` for a delete; every given field for a create). */
+  changed: string[];
+}
+/** Seam for ticket 05: generates, propagates and tombstones instances for a series op. */
+export type SeriesHook = (event: SeriesOpEvent) => Promise<void>;
+
+export interface ApplyHooks {
+  onSeriesOp?: SeriesHook;
+}
+
+const OVERRIDABLE = new Set<string>(OverridableField.options);
+
+/** Applies one pushed op under the conflict rules. Call inside `withSyncTx`. */
+export async function applyOp(
+  client: pg.PoolClient,
+  userId: string,
+  op: Op,
+  hooks: ApplyHooks = {},
+): Promise<OpResult> {
+  const { rowCount: fresh } = await client.query(
+    "INSERT INTO processed_ops (op_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    [op.op_id, userId],
+  );
+  if (!fresh) return { op_id: op.op_id, status: "skipped" };
+
+  const { result, before, changed } = await applyRules(client, userId, op);
+  if (op.entity === "series" && changed.length > 0 && hooks.onSeriesOp) {
+    const series = (await lockRow(client, "series", userId, op.id)) as unknown as SeriesRow;
+    await hooks.onSeriesOp({ client, userId, op, before: before as unknown as SeriesRow | null, series, changed });
+  }
+  return { op_id: op.op_id, ...result };
+}
+
+interface Outcome {
+  result: Omit<OpResult, "op_id">;
+  before: Row | null;
+  changed: string[];
+}
+
+function outcome(
+  status: OpResult["status"],
+  extra: { before?: Row; changed?: string[] } & Omit<OpResult, "op_id" | "status"> = {},
+): Outcome {
+  const { before = null, changed = [], ...result } = extra;
+  return { result: { status, ...result }, before, changed };
+}
+
+async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promise<Outcome> {
+  const table = TABLE[op.entity];
+
+  if (op.kind === "create") {
+    const fields: Record<string, unknown> = { ...op.fields };
+    if ("category_id" in fields) fields.category_id = await liveCategory(client, userId, fields.category_id);
+    const cols = Object.keys(fields);
+    const { rowCount } = await client.query(
+      `INSERT INTO ${table} (id, user_id, seq, ${cols.join(", ")})
+       VALUES ($1, $2, nextval('sync_seq'), ${cols.map((_, i) => `$${i + 3}`).join(", ")})
+       ON CONFLICT (id) DO NOTHING`,
+      [op.id, userId, ...cols.map((c) => fields[c])],
+    );
+    return rowCount ? outcome("applied", { changed: cols }) : outcome("dropped", { reason: "exists" });
+  }
+
+  const row = await lockRow(client, table, userId, op.id);
+  if (!row) return outcome("dropped", { reason: "not_found" });
+  if (row.deleted_at) return outcome("dropped", { reason: "deleted" });
+
+  if (op.kind === "delete") {
+    // Delete always wins, whatever the base version.
+    const now = new Date();
+    await writeRow(
+      client,
+      table,
+      row,
+      op.entity === "todo" ? { deleted_at: now, deleted_by: "user" } : { deleted_at: now },
+    );
+    if (op.entity === "category") {
+      // Its todos and series become uncategorized.
+      for (const t of ["todos", "series"]) {
+        const { rows } = await client.query<Row>(
+          `SELECT * FROM ${t} WHERE user_id = $1 AND category_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+          [userId, op.id],
+        );
+        for (const r of rows) await writeRow(client, t, r, { category_id: null });
+      }
+    }
+    return outcome("applied", { before: row, changed: ["deleted_at"] });
+  }
+
+  if (op.kind === "set_done") {
+    // No competing done change: apply as is. Both sides changed it: done wins.
+    const conflict = op.base_version < (row.field_versions.done ?? 0);
+    const done = conflict ? (row.done as boolean) || op.done : op.done;
+    if (conflict && done !== op.done) return outcome("dropped", { dropped_fields: ["done"] });
+    await writeRow(client, table, row, { done });
+    return outcome("applied", { before: row, changed: ["done"] });
+  }
+
+  // update
+  const isInstance = op.entity === "todo" && row.series_id != null;
+  if (isInstance && "title" in op.fields) return outcome("rejected", { reason: "instance_title" });
+
+  // Each field applies only if the server hasn't changed it since base_version.
+  const changes: Record<string, unknown> = {};
+  const dropped: string[] = [];
+  for (const [field, value] of Object.entries(op.fields)) {
+    if (value === undefined) continue;
+    if (op.base_version >= (row.field_versions[field] ?? 0)) changes[field] = value;
+    else dropped.push(field);
+  }
+  const changed = Object.keys(changes);
+  if (changed.length === 0) return outcome("dropped", { dropped_fields: dropped });
+
+  if ("category_id" in changes) changes.category_id = await liveCategory(client, userId, changes.category_id);
+  if (isInstance) {
+    const current = row.overridden_fields as string[];
+    const overrides = new Set(current);
+    for (const f of changed) if (OVERRIDABLE.has(f)) overrides.add(f);
+    if (overrides.size > current.length) changes.overridden_fields = [...overrides];
+  }
+  await writeRow(client, table, row, changes);
+  return outcome("applied", { before: row, changed, dropped_fields: dropped });
+}
+
+async function lockRow(client: pg.PoolClient, table: string, userId: string, id: string): Promise<Row | null> {
+  const { rows } = await client.query<Row>(`SELECT * FROM ${table} WHERE id = $1 AND user_id = $2 FOR UPDATE`, [
+    id,
+    userId,
+  ]);
+  return rows[0] ?? null;
+}
+
+/** The category id if it is one of the user's live categories; otherwise null (uncategorized). */
+async function liveCategory(client: pg.PoolClient, userId: string, categoryId: unknown): Promise<string | null> {
+  if (typeof categoryId !== "string") return null;
+  const { rowCount } = await client.query(
+    // FOR SHARE: a concurrent category delete can't slip in before this row commits.
+    "SELECT 1 FROM categories WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR SHARE",
+    [categoryId, userId],
+  );
+  return rowCount ? categoryId : null;
+}
+
+/**
+ * Writes `changes` to a locked row: version += 1, seq = next, and every changed
+ * field's field_versions entry = the new version. Server jobs must use this too,
+ * so a stale client edit loses only the fields a job touched.
+ */
+export async function writeRow(
+  client: pg.PoolClient,
+  table: string,
+  row: Pick<Row, "id" | "version" | "field_versions">,
+  changes: Record<string, unknown>,
+): Promise<void> {
+  const version = row.version + 1;
+  const fieldVersions = { ...row.field_versions };
+  for (const field of Object.keys(changes)) fieldVersions[field] = version;
+  const cols = Object.keys(changes);
+  await client.query(
+    `UPDATE ${table}
+        SET ${cols.map((c, i) => `${c} = $${i + 4}, `).join("")}
+            version = $2, field_versions = $3, seq = nextval('sync_seq')
+      WHERE id = $1`,
+    [row.id, version, JSON.stringify(fieldVersions), ...cols.map((c) => changes[c])],
+  );
+}
