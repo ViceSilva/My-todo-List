@@ -4,3 +4,4 @@ dist/
 .env
 deploy/backups/*
 !deploy/backups/.gitkeep
+apps/desktop/native/

@@ -5,3 +5,5 @@ packages:
 onlyBuiltDependencies:
   - esbuild
   - argon2
+  - better-sqlite3
+  - electron

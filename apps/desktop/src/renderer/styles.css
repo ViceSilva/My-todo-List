@@ -1,0 +1,97 @@
+:root {
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --text: #1d1d1f;
+  --muted: #6b6b70;
+  --border: #dedede;
+  --accent: #2f6fde;
+  --danger: #c0392b;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+}
+
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.signin {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+}
+
+.signin-form {
+  display: grid;
+  gap: 12px;
+  width: min(360px, 100% - 32px);
+  padding: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.signin-form h1 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+
+.signin-form label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.signin-form input {
+  font: inherit;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+}
+
+.signin-form button[type="submit"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.topbar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.shell main {
+  padding: 16px;
+}
+
+.done {
+  color: var(--muted);
+  text-decoration: line-through;
+}

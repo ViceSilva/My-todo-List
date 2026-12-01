@@ -1,0 +1,74 @@
+import type { Category, Series, SyncEngine, Todo } from "@todo/core";
+
+type Arg<M extends keyof SyncEngine, I extends number = 0> = SyncEngine[M] extends (...a: infer A) => unknown ? A[I] : never;
+
+// The narrow API the main process exposes to the UI (preload puts it on `window.todo`).
+// Reads come from the local SQLite copy; writes go through the sync engine.
+
+export type SessionInfo = { signedIn: false } | { signedIn: true; serverUrl: string; email: string };
+export type SignInInput = { serverUrl: string; email: string; password: string };
+export type SignInResult = { ok: true } | { ok: false; error: string };
+
+/** Pushed from main to the UI: query again on `changed`; show sign-in on `signed-out`. */
+export type DesktopEvent = { kind: "changed"; source: "local" | "pull" } | { kind: "signed-out" };
+
+export interface DesktopApi {
+  session(): Promise<SessionInfo>;
+  signIn(input: SignInInput): Promise<SignInResult>;
+  signOut(): Promise<void>;
+
+  /** Live todos dated `from`..`to` inclusive (`YYYY-MM-DD`), by date then sort_key. */
+  todosBetween(from: string, to: string, categoryId?: string): Promise<Todo[]>;
+  /** Live undated todos by sort_key. */
+  backlog(categoryId?: string): Promise<Todo[]>;
+  categories(): Promise<Category[]>;
+  series(): Promise<Series[]>;
+
+  createTodo(fields: Arg<"createTodo">): Promise<string>;
+  editTodo(id: string, fields: Arg<"editTodo", 1>): Promise<void>;
+  moveTodo(id: string, to: { date?: string | null; sort_key: string }): Promise<void>;
+  toggleDone(id: string): Promise<void>;
+  deleteTodo(id: string): Promise<void>;
+  createCategory(fields: Arg<"createCategory">): Promise<string>;
+  editCategory(id: string, fields: Arg<"editCategory", 1>): Promise<void>;
+  deleteCategory(id: string): Promise<void>;
+  createSeries(fields: Arg<"createSeries">): Promise<string>;
+  editSeries(id: string, fields: Arg<"editSeries", 1>): Promise<void>;
+  deleteSeries(id: string): Promise<void>;
+  /** Push and pull now (rejects when offline). */
+  sync(): Promise<void>;
+}
+
+/** Every method above; the only IPC channels main registers (`todo:<method>`). */
+export const API_METHODS = [
+  "session",
+  "signIn",
+  "signOut",
+  "todosBetween",
+  "backlog",
+  "categories",
+  "series",
+  "createTodo",
+  "editTodo",
+  "moveTodo",
+  "toggleDone",
+  "deleteTodo",
+  "createCategory",
+  "editCategory",
+  "deleteCategory",
+  "createSeries",
+  "editSeries",
+  "deleteSeries",
+  "sync",
+] as const satisfies readonly (keyof DesktopApi)[];
+
+// Compile-time check that API_METHODS lists every DesktopApi method.
+const allListed: Exclude<keyof DesktopApi, (typeof API_METHODS)[number]> extends never ? true : false = true;
+void allListed;
+
+export const EVENT_CHANNEL = "todo:event";
+
+/** What the UI sees on `window.todo`. */
+export interface Bridge extends DesktopApi {
+  onEvent(listener: (e: DesktopEvent) => void): () => void;
+}
