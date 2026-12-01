@@ -4,6 +4,8 @@ import type { Rows, Storage, StorageTx, Table } from "./storage.ts";
 interface State {
   rows: { [T in Table]: Map<string, Rows[T]> };
   outbox: Op[];
+  /** op_ids of outbox ops marked sent. */
+  sent: string[];
   cursor: number;
 }
 
@@ -11,7 +13,7 @@ const clone = <T>(v: T): T => structuredClone(v);
 
 /** In-memory `Storage` for tests and prototypes. A transaction works on a copy and swaps it in on success. */
 export class MemoryStorage implements Storage {
-  private state: State = { rows: { todos: new Map(), series: new Map(), categories: new Map() }, outbox: [], cursor: 0 };
+  private state: State = { rows: { todos: new Map(), series: new Map(), categories: new Map() }, outbox: [], sent: [], cursor: 0 };
   private queue: Promise<unknown> = Promise.resolve();
 
   transaction<T>(fn: (tx: StorageTx) => Promise<T>): Promise<T> {
@@ -31,7 +33,13 @@ export class MemoryStorage implements Storage {
         },
         removeOps: async (ids) => {
           s.outbox = s.outbox.filter((o) => !ids.includes(o.op_id));
+          s.sent = s.sent.filter((id) => !ids.includes(id));
         },
+        markSent: async (ids) => {
+          const queued = new Set(s.outbox.map((o) => o.op_id));
+          s.sent = [...new Set([...s.sent, ...ids.filter((id) => queued.has(id))])];
+        },
+        sentOps: async () => [...s.sent],
         getCursor: async () => s.cursor,
         setCursor: async (seq) => void (s.cursor = seq),
       };

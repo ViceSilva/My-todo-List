@@ -17,11 +17,14 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
   let pool: pg.Pool;
   let app: FastifyInstance;
   let token: string;
+  /** Another device of the same user. */
+  let otherToken: string;
 
   beforeAll(async () => {
     pool = await freshDb();
     const userId = await createUser(pool, "me@example.com", "pw");
     token = await createSession(pool, userId, "test");
+    otherToken = await createSession(pool, userId, "other");
     app = await buildApp({ pool });
   });
   afterAll(async () => {
@@ -29,14 +32,17 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
     await pool?.end();
   });
 
-  const auth = () => ({ authorization: `Bearer ${token}` });
+  const auth = (t = token) => ({ authorization: `Bearer ${t}` });
 
-  async function push(...ops: OpInput[]): Promise<PushResponse> {
+  async function pushFrom(t: string, ...ops: OpInput[]): Promise<PushResponse> {
     const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
-    const res = await app.inject({ method: "POST", url: "/sync/push", headers: auth(), payload });
+    const res = await app.inject({ method: "POST", url: "/sync/push", headers: auth(t), payload });
     expect(res.statusCode, res.body).toBe(200);
     return res.json();
   }
+  const push = (...ops: OpInput[]) => pushFrom(token, ...ops);
+  /** Pushes from the user's other device. */
+  const pushOther = (...ops: OpInput[]) => pushFrom(otherToken, ...ops);
 
   async function pull(since: number): Promise<PullResponse> {
     const res = await app.inject({ method: "GET", url: `/sync/pull?since=${since}`, headers: auth() });
@@ -128,14 +134,17 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
     const after = await todo(id);
     expect(after).toMatchObject({ description: "new", date: null, version: 2 });
     expect(after.seq).toBeGreaterThan(before.seq);
-    expect(after.field_versions).toMatchObject({ description: 2, date: 2 });
+    // Each changed field records the version and the session (device) that changed it.
+    const mine = { version: 2, by: expect.any(String) };
+    expect(after.field_versions).toMatchObject({ description: mine, date: mine });
+    expect(after.field_versions.date!.by).not.toBe("server");
   });
 
   it("resolves a stale update field by field: only fields changed since the base version lose", async () => {
     const { id, op } = newTodo();
     await push(op);
-    // Another device (or rollover) moves the todo: version 2 changes only `date`.
-    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { date: "2026-12-01" } });
+    // Another device moves the todo: version 2 changes only `date`.
+    await pushOther({ entity: "todo", kind: "update", id, base_version: 1, fields: { date: "2026-12-01" } });
     // This device, still on version 1, edited the date and the description offline.
     const res = await push({
       entity: "todo",
@@ -151,10 +160,34 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
   it("drops a stale update whose every field lost, without bumping the version", async () => {
     const { id, op } = newTodo();
     await push(op);
-    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Server" } });
+    await pushOther({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Server" } });
     const res = await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Stale" } });
     expect(res.results[0]).toMatchObject({ status: "dropped", dropped_fields: ["title"] });
     expect(await todo(id)).toMatchObject({ title: "Server", version: 2 });
+  });
+
+  it("never lets a device's own earlier change make its stale edit lose", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    // All made on this device before it pulled version 2 (e.g. queued while a push was in flight).
+    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "First" } });
+    await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
+    const res = await push(
+      { entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Second" } },
+      { entity: "todo", kind: "set_done", id, base_version: 1, done: false },
+    );
+    expect(res.results.map((r) => r.status)).toEqual(["applied", "applied"]);
+    expect(await todo(id)).toMatchObject({ title: "Second", done: false, version: 5 });
+  });
+
+  it("still lets another device's newer change win after this device also changed the field", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Mine" } });
+    await pushOther({ entity: "todo", kind: "update", id, base_version: 2, fields: { title: "Theirs" } });
+    const res = await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Mine again" } });
+    expect(res.results[0]).toMatchObject({ status: "dropped", dropped_fields: ["title"] });
+    expect((await todo(id)).title).toBe("Theirs");
   });
 
   describe("delete", () => {
@@ -189,7 +222,7 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
       await push(op);
       await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Renamed" } });
       await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
-      expect(await todo(id)).toMatchObject({ done: true, version: 3, field_versions: { done: 3 } });
+      expect(await todo(id)).toMatchObject({ done: true, version: 3, field_versions: { done: { version: 3 } } });
       await push({ entity: "todo", kind: "set_done", id, base_version: 3, done: false });
       expect((await todo(id)).done).toBe(false);
     });
@@ -197,13 +230,13 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
     it("lets done win when both sides changed the done state", async () => {
       const { id, op } = newTodo();
       await push(op);
-      await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
+      await pushOther({ entity: "todo", kind: "set_done", id, base_version: 1, done: true });
       // Stale device unchecks: the other device's check wins.
       await push({ entity: "todo", kind: "set_done", id, base_version: 1, done: false });
       expect((await todo(id)).done).toBe(true);
 
-      // Server unchecked it since; the stale device's check wins.
-      await push({ entity: "todo", kind: "set_done", id, base_version: 2, done: false });
+      // The other device unchecked it since; the stale device's check wins.
+      await pushOther({ entity: "todo", kind: "set_done", id, base_version: 2, done: false });
       await push({ entity: "todo", kind: "set_done", id, base_version: 2, done: true });
       expect((await todo(id)).done).toBe(true);
     });
@@ -265,7 +298,7 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
 
     it("follows the same field-by-field rules", async () => {
       const id = await newCategory();
-      await push({ entity: "category", kind: "update", id, base_version: 1, fields: { color: "#000000" } });
+      await pushOther({ entity: "category", kind: "update", id, base_version: 1, fields: { color: "#000000" } });
       await push({ entity: "category", kind: "update", id, base_version: 1, fields: { color: "#ffffff", name: "Job" } });
       expect((await pull(0)).categories.find((c) => c.id === id)).toMatchObject({ name: "Job", color: "#000000" });
     });
@@ -280,12 +313,14 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
   let pool: pg.Pool;
   let app: FastifyInstance;
   let token: string;
+  let otherToken: string;
   const seen: SeriesOpEvent[] = [];
 
   beforeAll(async () => {
     pool = await freshDb();
     const userId = await createUser(pool, "me@example.com", "pw");
     token = await createSession(pool, userId, "test");
+    otherToken = await createSession(pool, userId, "other");
     // Stands in for ticket 05: a series create generates one instance on its start date.
     const onSeriesOp: SeriesHook = async (event) => {
       seen.push(event);
@@ -304,17 +339,19 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
     await pool?.end();
   });
 
-  async function push(...ops: OpInput[]): Promise<PushResponse> {
+  async function pushFrom(t: string, ...ops: OpInput[]): Promise<PushResponse> {
     const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
     const res = await app.inject({
       method: "POST",
       url: "/sync/push",
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${t}` },
       payload,
     });
     expect(res.statusCode, res.body).toBe(200);
     return res.json();
   }
+  const push = (...ops: OpInput[]) => pushFrom(token, ...ops);
+  const pushOther = (...ops: OpInput[]) => pushFrom(otherToken, ...ops);
   async function pull(): Promise<PullResponse> {
     const res = await app.inject({ method: "GET", url: "/sync/pull?since=0", headers: { authorization: `Bearer ${token}` } });
     return res.json();
@@ -364,7 +401,7 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
 
   it("does not record dropped fields as overrides", async () => {
     const { instance } = await newSeriesWithInstance();
-    await push({ entity: "todo", kind: "update", id: instance.id, base_version: 1, fields: { start_time: "07:00" } });
+    await pushOther({ entity: "todo", kind: "update", id: instance.id, base_version: 1, fields: { start_time: "07:00" } });
     await push({ entity: "todo", kind: "update", id: instance.id, base_version: 1, fields: { start_time: "08:00" } });
     expect((await pull()).todos.find((t) => t.id === instance.id)!.overridden_fields).toEqual(["start_time"]);
   });
@@ -372,7 +409,7 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
   it("hands every applied series op to the series hook, inside the push transaction", async () => {
     seen.length = 0;
     const { seriesId } = await newSeriesWithInstance();
-    await push({ entity: "series", kind: "update", id: seriesId, base_version: 1, fields: { title: "Run" } });
+    await pushOther({ entity: "series", kind: "update", id: seriesId, base_version: 1, fields: { title: "Run" } });
     await push({ entity: "series", kind: "update", id: seriesId, base_version: 1, fields: { title: "Stale" } }); // dropped
     await push({ entity: "series", kind: "delete", id: seriesId, base_version: 2 });
     await push({ entity: "series", kind: "update", id: seriesId, base_version: 3, fields: { title: "Too late" } }); // dropped

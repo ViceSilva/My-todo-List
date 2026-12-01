@@ -12,7 +12,7 @@ function todo(fields: Partial<Todo> = {}): Todo {
   return {
     id: uuid(),
     version: 1,
-    field_versions: { title: 1 },
+    field_versions: { title: { version: 1, by: "server" } },
     seq: 3,
     deleted_at: null,
     title: "Buy milk",
@@ -124,6 +124,55 @@ describe("SqliteStorage", () => {
       await tx.removeOps([b.op_id]);
       expect(await tx.outbox()).toEqual([a2, c]);
     });
+  });
+
+  it("keeps the sent mark of outbox ops across a restart, and through replaceOp", async () => {
+    const file = tempFile();
+    const [a, b] = [createOp(uuid(), "a"), createOp(uuid(), "b")];
+    const first = new SqliteStorage(file);
+    await first.transaction(async (tx) => {
+      await tx.appendOp(a);
+      await tx.appendOp(b);
+      await tx.markSent([a.op_id]);
+      await tx.replaceOp(a);
+    });
+    first.close();
+
+    const second = new SqliteStorage(file);
+    await second.transaction(async (tx) => {
+      expect(await tx.sentOps()).toEqual([a.op_id]);
+      await tx.removeOps([a.op_id]);
+      expect(await tx.sentOps()).toEqual([]);
+    });
+    second.close();
+  });
+
+  it("upgrades a version 1 database, counting its queued ops as sent", async () => {
+    const file = tempFile();
+    const op = createOp(uuid(), "queued by the old app");
+    const Database = (await import("better-sqlite3")).default;
+    const old = new Database(file);
+    old.exec(`
+      CREATE TABLE todos (id TEXT PRIMARY KEY, data TEXT NOT NULL, date TEXT GENERATED ALWAYS AS (json_extract(data, '$.date')) VIRTUAL, sort_key TEXT GENERATED ALWAYS AS (json_extract(data, '$.sort_key')) VIRTUAL, category_id TEXT GENERATED ALWAYS AS (json_extract(data, '$.category_id')) VIRTUAL, live INTEGER GENERATED ALWAYS AS (json_extract(data, '$.deleted_at') IS NULL) VIRTUAL);
+      CREATE TABLE series (id TEXT PRIMARY KEY, data TEXT NOT NULL, category_id TEXT GENERATED ALWAYS AS (json_extract(data, '$.category_id')) VIRTUAL, live INTEGER GENERATED ALWAYS AS (json_extract(data, '$.deleted_at') IS NULL) VIRTUAL);
+      CREATE TABLE categories (id TEXT PRIMARY KEY, data TEXT NOT NULL, name TEXT GENERATED ALWAYS AS (json_extract(data, '$.name')) VIRTUAL, live INTEGER GENERATED ALWAYS AS (json_extract(data, '$.deleted_at') IS NULL) VIRTUAL);
+      CREATE TABLE outbox (pos INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, op TEXT NOT NULL);
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      PRAGMA user_version = 1;
+    `);
+    old.prepare("INSERT INTO outbox (op_id, op) VALUES (?, ?)").run(op.op_id, JSON.stringify(op));
+    old.close();
+
+    const s = new SqliteStorage(file);
+    await s.transaction(async (tx) => {
+      expect(await tx.outbox()).toEqual([op]);
+      // The old app kept "sent" only in memory: it may have pushed this op already.
+      expect(await tx.sentOps()).toEqual([op.op_id]);
+      const next = createOp(uuid(), "new");
+      await tx.appendOp(next);
+      expect(await tx.sentOps()).toEqual([op.op_id]);
+    });
+    s.close();
   });
 
   it("rowsInCategory returns only live rows of that category", async () => {

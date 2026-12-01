@@ -125,7 +125,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       const onReject = (opId: string, err: unknown) => req.log.warn({ err, opId }, "sync op rejected");
       // One transaction per op, in order, so a failure keeps earlier ops applied.
       for (const op of ops) {
-        results.push(await pushOp(pool, userId, op, { onSeriesOp: opts.onSeriesOp, onReject }));
+        results.push(await pushOp(pool, req.auth, op, { onSeriesOp: opts.onSeriesOp, onReject }));
       }
       const seq = await currentSeq(pool, userId);
       if (results.some((r) => r.status === "applied")) hub.notify(userId, seq);

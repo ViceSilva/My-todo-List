@@ -3,7 +3,7 @@ import { Category, Series, Todo } from "./schemas.ts";
 
 const sync = {
   version: 3,
-  field_versions: { title: 1, done: 3 },
+  field_versions: { title: { version: 1, by: "server" }, done: { version: 3, by: "server" } },
   seq: 42,
   deleted_at: null,
 };

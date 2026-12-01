@@ -153,7 +153,7 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
       expect(rows.every((t) => t.title === "Run")).toBe(true);
       const renamedFirst = rows.find((t) => t.id === first.id)!;
       expect(renamedFirst).toMatchObject({ done: true, version: first.version + 2 });
-      expect(renamedFirst.field_versions.title).toBe(renamedFirst.version);
+      expect(renamedFirst.field_versions.title).toEqual({ version: renamedFirst.version, by: "server" });
       expect((await pull(since)).todos).toHaveLength(rows.length);
     });
   });
@@ -174,7 +174,7 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
       expect(at("2026-12-03")).toMatchObject({ start_time: "09:00", duration_min: 30 });
       expect(at("2026-12-04")).toMatchObject({ date: "2026-12-06", start_time: "18:00", duration_min: 30 });
       expect(at(WINDOW_END)).toMatchObject({ start_time: "18:00" });
-      expect(at("2026-12-02").field_versions.start_time).toBe(at("2026-12-02").version);
+      expect(at("2026-12-02").field_versions.start_time).toEqual({ version: at("2026-12-02").version, by: "server" });
     });
   });
 

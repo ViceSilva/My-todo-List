@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { keysBetween, today as localToday, type LocalDate } from "@todo/core";
+import { keysBetween, SERVER_WRITER, today as localToday, type FieldVersion, type LocalDate } from "@todo/core";
 import { extendWindow } from "./series.ts";
 import { currentSeq, withSyncTx, writeRow, type SeriesRow } from "./sync.ts";
 
@@ -16,7 +16,7 @@ interface RolloverRow {
   id: string;
   user_id: string;
   version: number;
-  field_versions: Record<string, number>;
+  field_versions: Record<string, FieldVersion>;
 }
 
 const JOB = "nightly";
@@ -77,7 +77,7 @@ async function rollover(client: pg.PoolClient, today: LocalDate): Promise<void> 
     );
     const keys = keysBetween(null, first[0]?.key ?? null, moved.length);
     for (const [i, row] of moved.entries()) {
-      await writeRow(client, "todos", row, { date: today, sort_key: keys[i] });
+      await writeRow(client, "todos", row, { date: today, sort_key: keys[i] }, SERVER_WRITER);
     }
   }
 }

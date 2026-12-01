@@ -11,6 +11,8 @@ import {
   type LocalDate,
   type OverriddenField,
   type SeriesCopiedField,
+  SERVER_WRITER,
+  type FieldVersion,
 } from "@todo/core";
 import { writeRow, type SeriesHook, type SeriesRow } from "./sync.ts";
 
@@ -40,7 +42,7 @@ const RULE_FIELDS = new Set(["rule_type", "weekdays", "monthly_ordinal", "anchor
 interface InstanceRow {
   id: string;
   version: number;
-  field_versions: Record<string, number>;
+  field_versions: Record<string, FieldVersion>;
   series_date: LocalDate;
   /** Fields the user changed, `done` and `sort_key` included: any entry keeps it through a rule change. */
   overridden_fields: OverriddenField[];
@@ -74,7 +76,7 @@ async function propagate(
     if (row.series_date >= tomorrow) {
       for (const f of fields) if (!row.overridden_fields.includes(f)) changes[f] = series[f];
     }
-    if (Object.keys(changes).length > 0) await writeRow(client, "todos", row, changes);
+    if (Object.keys(changes).length > 0) await writeRow(client, "todos", row, changes, SERVER_WRITER);
   }
 }
 
@@ -101,7 +103,7 @@ async function reconcile(
   const existing = new Map(rows.map((r) => [r.series_date, r]));
   for (const row of rows) {
     if (row.deleted_at === null && !wanted.has(row.series_date) && row.overridden_fields.length === 0) {
-      await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" });
+      await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" }, SERVER_WRITER);
     }
   }
 
@@ -118,12 +120,12 @@ async function reconcile(
         sort_key: keyAfter(lastKeys.get(date) ?? null),
         deleted_at: null,
         deleted_by: null,
-      });
+      }, SERVER_WRITER);
     }
   }
   await insertInstances(client, userId, series, missing);
   if (series.generated_until !== end) {
-    await writeRow(client, "series", series, { generated_until: end });
+    await writeRow(client, "series", series, { generated_until: end }, SERVER_WRITER);
   }
 }
 
@@ -136,7 +138,7 @@ async function deleteInstances(client: pg.PoolClient, userId: string, seriesId: 
       FOR UPDATE`,
     [userId, seriesId, today],
   );
-  for (const row of rows) await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" });
+  for (const row of rows) await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" }, SERVER_WRITER);
 }
 
 /** The fields an instance copies from its series. */
@@ -161,7 +163,7 @@ export async function extendWindow(
   let from = today > series.start_date ? today : series.start_date;
   if (series.generated_until !== null && series.generated_until >= from) from = addDays(series.generated_until, 1);
   await insertInstances(client, userId, series, scheduledDates(series, from, end));
-  await writeRow(client, "series", series, { generated_until: end });
+  await writeRow(client, "series", series, { generated_until: end }, SERVER_WRITER);
 }
 
 /** Inserts one live instance per date (skipping dates that already have a row), each after its day's todos. */

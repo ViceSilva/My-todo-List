@@ -117,12 +117,12 @@ export type OpStatus = z.infer<typeof OpStatus>;
 export const OpResult = z.object({
   op_id: z.uuid(),
   status: OpStatus,
-  /** Fields of an update that lost to a newer server change. */
+  /** Fields of an update that lost to a newer change by another device or a server job. */
   dropped_fields: z.array(z.string()).optional(),
   reason: z.string().optional(),
   /**
    * For an applied op: the row's version before it (0 for a create) and after it. Every version
-   * in between is the op's own, so the client can tell its own edits from other devices'.
+   * in between is the op's own (informational; conflicts are resolved on the server by writer).
    */
   versions: z.object({ from: z.number().int().nonnegative(), to: z.number().int().nonnegative() }).optional(),
 });

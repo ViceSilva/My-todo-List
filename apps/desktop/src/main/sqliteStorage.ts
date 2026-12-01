@@ -5,8 +5,15 @@ import type { Category, Op, Series, Storage, StorageTx, Table, Todo } from "@tod
 // queries the UI needs (docs/architecture.md > Clients). Each synced row is stored as
 // JSON with generated columns for the fields queries filter on.
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const TABLES: Table[] = ["todos", "series", "categories"];
+
+/** Upgrades from each older `user_version` (index = from version). */
+const MIGRATIONS: Record<number, string> = {
+  // `sent`: pushed at least once, so never folded into again. Version 1 tracked this only in
+  // memory, so an op it queued may have been pushed already: count every queued op as sent.
+  1: "ALTER TABLE outbox ADD COLUMN sent INTEGER NOT NULL DEFAULT 0; UPDATE outbox SET sent = 1;",
+};
 
 const SCHEMA = `
   CREATE TABLE todos (
@@ -31,7 +38,7 @@ const SCHEMA = `
     name TEXT GENERATED ALWAYS AS (json_extract(data, '$.name')) VIRTUAL,
     live INTEGER GENERATED ALWAYS AS (json_extract(data, '$.deleted_at') IS NULL) VIRTUAL
   );
-  CREATE TABLE outbox (pos INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, op TEXT NOT NULL);
+  CREATE TABLE outbox (pos INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, op TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -46,10 +53,12 @@ export class SqliteStorage implements Storage {
   constructor(file: string, opts: { nativeBinding?: string } = {}) {
     this.db = new Database(file, opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {});
     this.db.pragma("journal_mode = WAL");
-    if (this.db.pragma("user_version", { simple: true }) === 0) {
-      this.db.exec(SCHEMA);
+    const version = this.db.pragma("user_version", { simple: true }) as number;
+    this.db.transaction(() => {
+      if (version === 0) this.db.exec(SCHEMA);
+      else for (let v = version; v < SCHEMA_VERSION; v++) this.db.exec(MIGRATIONS[v]!);
       this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
-    }
+    })();
     const db = this.db;
     const meta = (key: string) => (db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined)?.value;
     this.tx = {
@@ -73,6 +82,12 @@ export class SqliteStorage implements Storage {
         const del = db.prepare("DELETE FROM outbox WHERE op_id = ?");
         for (const id of ids) del.run(id);
       },
+      markSent: async (ids) => {
+        const mark = db.prepare("UPDATE outbox SET sent = 1 WHERE op_id = ?");
+        for (const id of ids) mark.run(id);
+      },
+      sentOps: async () =>
+        (db.prepare("SELECT op_id FROM outbox WHERE sent ORDER BY pos").all() as { op_id: string }[]).map((r) => r.op_id),
       getCursor: async () => Number(meta("cursor") ?? 0),
       setCursor: async (seq) => {
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('cursor', ?)").run(String(seq));

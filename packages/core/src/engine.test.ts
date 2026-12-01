@@ -85,7 +85,7 @@ function serverTodo(over: Partial<Todo> = {}): Todo {
   return {
     id: TODO_ID,
     version: 3,
-    field_versions: { title: 2, done: 3 },
+    field_versions: { title: { version: 2, by: "server" }, done: { version: 3, by: "server" } },
     seq: 10,
     deleted_at: null,
     title: "From server",
@@ -192,9 +192,8 @@ describe("rebase", () => {
 });
 
 describe("edits made while a push is in flight", () => {
-  it("are not merged into the sent op, and move to the new base when only our edit changed the row", async () => {
+  it("are not merged into the sent op and keep the base they were built from", async () => {
     const { server, engine, outbox } = await withTodo();
-    server.respondWith(() => ({ versions: { from: 3, to: 4 } }));
     await engine.editTodo(TODO_ID, { description: "first" });
     const release = server.holdPushes();
     const syncing = engine.sync();
@@ -207,24 +206,30 @@ describe("edits made while a push is in flight", () => {
 
     expect(server.pushes[0]).toMatchObject([{ fields: { description: "first" } }]);
     expect(server.pushes[0]).toHaveLength(1);
-    // A follow-up round pushed the second edit, based on the version our first edit made.
-    expect(server.pushes[1]).toMatchObject([{ base_version: 4, fields: { description: "second" } }]);
+    // The server never counts our own first edit against the second.
+    expect(server.pushes[1]).toMatchObject([{ base_version: 3, fields: { description: "second" } }]);
     expect(await outbox()).toEqual([]);
   });
+});
 
-  it("keep their old base when someone else also changed the row", async () => {
-    const { server, engine } = await withTodo();
-    server.respondWith(() => ({ versions: { from: 3, to: 4 } }));
-    await engine.editTodo(TODO_ID, { description: "first" });
-    const release = server.holdPushes();
-    const syncing = engine.sync();
-    await new Promise((r) => setTimeout(r, 0));
+describe("an op whose push got no answer", () => {
+  it("stays marked sent across a restart, so a later edit is queued separately, not folded into it", async () => {
+    const { server, engine, storage } = await withTodo();
+    await engine.editTodo(TODO_ID, { title: "first" });
+    server.setOffline(true); // the push fails; the server may or may not have applied it
+    await expect(engine.sync()).rejects.toThrow();
+    server.setOffline(false);
 
-    await engine.editTodo(TODO_ID, { description: "second" });
-    server.serve({ seq: 11, todos: [serverTodo({ title: "Other device", version: 5, seq: 11 })] });
-    release();
-    await syncing;
-    expect(server.pushes[1]).toMatchObject([{ base_version: 3 }]);
+    const restarted = new SyncEngine({ storage, transport: server.transport });
+    await restarted.editTodo(TODO_ID, { title: "second" });
+    await restarted.sync();
+
+    expect(server.pushes).toHaveLength(1);
+    expect(server.pushes[0]).toMatchObject([
+      { base_version: 3, fields: { title: "first" } },
+      { base_version: 3, fields: { title: "second" } },
+    ]);
+    expect(await storage.transaction((tx) => tx.outbox())).toEqual([]);
   });
 });
 

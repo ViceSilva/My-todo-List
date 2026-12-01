@@ -36,7 +36,7 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 
 - `id`: a UUID generated on the client, so todos can be created offline.
 - `version`: incremented on every change, including changes made by server jobs.
-- `field_versions`: a JSON map from each field to the `version` at which it last changed (`done` included). The conflict check compares it with the client's `base_version`, field by field.
+- `field_versions`: a JSON map from each field to `{version, by}`: the `version` at which it last changed (`done` included) and who changed it, the id of the session (device) whose push changed it, or `server` for server jobs (rollover, series propagation, window extension). The conflict check compares it with the client's `base_version` and session, field by field.
 - `seq`: taken from one global Postgres sequence on every change. This is the pull cursor.
 - `deleted_at`: a tombstone. Rows are never hard-deleted, so deletions can sync.
 
@@ -54,7 +54,7 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 - **Instances:** `title` is never null. A series instance stores a copy of the series title, and renaming the series rewrites it on every instance, past and future. `series_id` is nullable, since one-off todos have no series.
 - **No duplicates:** a unique index on (`series_id`, `series_date`) means an instance can only ever be created once. A user-deleted instance keeps its tombstone (`deleted_by = user`), which blocks regeneration.
 - **Ordering:** `sort_key` is a fractional index (a string that sorts between its neighbours). Two todos can end up with equal keys (two offline devices each add to the end of a day), so the manual order is `(sort_key, id)` everywhere. Dragging a todo rewrites only that todo's row, which keeps conflicts rare; only a drop between two todos with the same key, where the id tiebreak can't place it, also re-keys that tied run.
-- **Done state:** `field_versions.done` records the version at which the done state last changed. The conflict check uses it like any other field, with the done-wins rule on top.
+- **Done state:** `field_versions.done` records the version at which the done state last changed, and who changed it. The conflict check uses it like any other field, with the done-wins rule on top.
 - **`overridden_fields`** lists the fields the user has changed on an instance (date, start_time, duration, category, description, overdue_behavior, plus `done` and `sort_key`). Series edits skip the fields they would copy; `done` and `sort_key` are never copied from the series, so they are recorded only to mark the instance as touched, which keeps it through a rule change.
 
 ## Sync protocol
@@ -74,18 +74,21 @@ if op_id already processed      -> skip
 create                          -> insert if the id doesn't exist
 delete                          -> set deleted_at (always wins)
 row already deleted             -> drop the op
+stale(f) = fv[f].version > base_version AND fv[f].by != pushing session
 set_done:
-  base_version >= fv.done       -> done = op.done        (no competing done change)
+  not stale(done)               -> done = op.done        (no competing done change)
   else                          -> done = row.done OR op.done   (both changed: done wins)
   applied to an instance        -> add done to overridden_fields
 update, for each field f in the op:
-  base_version >= fv[f]         -> apply f; for instances, add f to overridden_fields (sort_key too)
-  else                          -> drop f (the server changed it since; its value wins)
+  not stale(f)                  -> apply f; for instances, add f to overridden_fields (sort_key too)
+  else                          -> drop f (another device or a server job changed it since; its value wins)
   category_id of a deleted category -> null (uncategorized)
-then: version += 1, seq = next, fv[f] = version for every field that changed
+then: version += 1, seq = next, fv[f] = {version, by: pushing session} for every field that changed
 ```
 
-`fv` is the row's `field_versions`. The same rules apply to `todos`, `series` and `categories`. Server jobs (rollover, series propagation) also bump `version` and `fv` for the fields they change, so a stale edit loses only the fields a job touched: an offline description edit survives rollover moving the todo. Updates that try to change the title of a series instance are rejected.
+`fv` is the row's `field_versions`. The same rules apply to `todos`, `series` and `categories`. A stale field loses only to a change by another device or a server job, never to the pushing device's own earlier change: an edit queued while the device's previous op on that row was in flight, or after a lost response or a restart, keeps the `base_version` it was built from and still applies. Server jobs (rollover, series propagation) also bump `version` and write `fv` (`by: server`) for the fields they change, so a stale edit loses only the fields a job touched: an offline description edit survives rollover moving the todo. Updates that try to change the title of a series instance are rejected.
+
+On the client, an outbox op is marked `sent` (persisted with the outbox) before it is first pushed. Later edits never fold into a sent op, because the server may already have applied it and answers its replay with the stored result.
 
 ## Server jobs and series logic
 

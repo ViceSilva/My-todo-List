@@ -15,11 +15,16 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
   let app: FastifyInstance;
   let baseUrl: string;
   let token: string;
+  /** Each device signs in with its own session. */
+  let laptopToken: string;
+  let desktopToken: string;
 
   beforeAll(async () => {
     pool = await freshDb();
     const userId = await createUser(pool, "me@example.com", "pw");
     token = await createSession(pool, userId, "test");
+    laptopToken = await createSession(pool, userId, "laptop");
+    desktopToken = await createSession(pool, userId, "desktop");
     app = await buildApp({ pool });
     baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   });
@@ -29,7 +34,7 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
   });
 
   /** A device with its own local store and a switch to cut its network. */
-  function device() {
+  function device(token: string) {
     const storage = new MemoryStorage();
     const http = httpTransport({ baseUrl, token });
     let online = true;
@@ -52,9 +57,13 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
       },
       pull: (s) => guard(() => http.pull(s)),
     };
-    const engine = new SyncEngine({ storage, transport });
-    return {
-      engine,
+    const d = {
+      engine: new SyncEngine({ storage, transport }),
+      /** Quits and reopens the app: a new engine over the same local database. */
+      restart: () => {
+        d.engine.stop();
+        d.engine = new SyncEngine({ storage, transport });
+      },
       setOnline: (v: boolean) => (online = v),
       /** Holds the next push before it reaches the server: `pushed` resolves once it is in flight. */
       holdNextPush: () => {
@@ -70,13 +79,14 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
       todo: (id: string) => storage.transaction((tx) => tx.getRow("todos", id)),
       outbox: () => storage.transaction((tx) => tx.outbox()),
     };
+    return d;
   }
 
   let laptop: ReturnType<typeof device>;
   let desktop: ReturnType<typeof device>;
   beforeEach(async () => {
-    laptop = device();
-    desktop = device();
+    laptop = device(laptopToken);
+    desktop = device(desktopToken);
     await laptop.engine.sync();
     await desktop.engine.sync();
   });
@@ -213,6 +223,63 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     expect(await laptop.outbox()).toEqual([]);
     await desktop.engine.sync();
     expect(await desktop.todo(id)).toMatchObject({ title: "Renamed" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("an edit made offline after a restart lands although the push before the restart lost its response", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    await laptop.engine.sync();
+    await laptop.engine.editTodo(id, { title: "Renamed" });
+    laptop.loseNextResponse(); // the server applies the rename; the app never hears back
+    await expect(laptop.engine.sync()).rejects.toThrow();
+
+    laptop.restart();
+    laptop.setOnline(false);
+    await laptop.engine.editTodo(id, { title: "Renamed again", description: "after the restart" });
+    laptop.setOnline(true);
+    await laptop.engine.sync();
+    await laptop.engine.sync();
+
+    expect(await laptop.outbox()).toEqual([]);
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ title: "Renamed again", description: "after the restart" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("an edit queued behind a lost push lands even when a notice pull fetched the row before the replay", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    await laptop.engine.sync();
+    await laptop.engine.editTodo(id, { title: "First" });
+    laptop.loseNextResponse();
+    await expect(laptop.engine.sync()).rejects.toThrow();
+    await laptop.engine.editTodo(id, { title: "Second" }); // queued behind the unanswered push
+
+    await laptop.engine.pull(); // a WebSocket notice: the row arrives at the version our push made
+    await laptop.engine.sync();
+    await laptop.engine.sync();
+
+    expect(await laptop.outbox()).toEqual([]);
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ title: "Second" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("another device's newer change to a field still wins over this device's stale edit of it", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    await laptop.engine.sync();
+    await laptop.engine.editTodo(id, { title: "Mine" });
+    await laptop.engine.sync();
+    await desktop.engine.sync();
+
+    laptop.setOnline(false);
+    await laptop.engine.editTodo(id, { title: "Mine again", description: "kept" });
+    await desktop.engine.editTodo(id, { title: "Theirs" });
+    await desktop.engine.sync();
+    laptop.setOnline(true);
+    await laptop.engine.sync();
+    await desktop.engine.sync();
+
+    expect(await desktop.todo(id)).toMatchObject({ title: "Theirs", description: "kept" });
     expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
   });
 

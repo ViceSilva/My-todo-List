@@ -21,9 +21,16 @@ export interface StorageTx {
   /** Pending ops, oldest first. */
   outbox(): Promise<Op[]>;
   appendOp(op: Op): Promise<void>;
-  /** Replace the queued op with the same `op_id`, keeping its position. */
+  /** Replace the queued op with the same `op_id`, keeping its position and its sent mark. */
   replaceOp(op: Op): Promise<void>;
   removeOps(opIds: string[]): Promise<void>;
+  /**
+   * Marks queued ops as sent: pushed at least once, so the server may have applied them.
+   * Persisted, so it survives an app restart; a sent op is never changed again.
+   */
+  markSent(opIds: string[]): Promise<void>;
+  /** `op_id`s of the queued ops marked sent. */
+  sentOps(): Promise<string[]>;
 
   /** Pull cursor: the highest server `seq` this device has pulled (0 at first). */
   getCursor(): Promise<number>;

@@ -94,7 +94,7 @@ describe.skipIf(!DATABASE_URL)("nightly job", () => {
     expect(await column("2026-12-01")).toEqual(["nov28", "nov30-a", "nov30-b", "today-1", "today-2"]);
   });
 
-  it("bumps date and sort_key versions, so a stale offline edit loses only those", async () => {
+  it("records rollover as a server change: it wins over a stale date edit, while the stale description edit lands", async () => {
     const id = await createTodo({ date: "2026-11-30", sort_key: "a0" });
     await run(summer("2026-12-01", "00:05"));
 

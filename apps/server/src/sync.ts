@@ -4,6 +4,7 @@ import {
   ENTITY_TABLE as TABLE,
   Op,
   type OpResult,
+  type FieldVersion,
   type OverriddenField,
   type PullResponse,
   type Series,
@@ -75,7 +76,7 @@ export async function pull(pool: pg.Pool, userId: string, since: number): Promis
 interface Row {
   id: string;
   version: number;
-  field_versions: Record<string, number>;
+  field_versions: Record<string, FieldVersion>;
   deleted_at: Date | null;
   [column: string]: unknown;
 }
@@ -126,7 +127,7 @@ function opCannotApply(err: unknown): string | null {
  */
 export async function pushOp(
   pool: pg.Pool,
-  userId: string,
+  { userId, sessionId }: Pusher,
   raw: { op_id: string },
   hooks: ApplyHooks & { onReject?: (opId: string, err: unknown) => void } = {},
 ): Promise<OpResult> {
@@ -136,7 +137,7 @@ export async function pushOp(
     return reject(pool, userId, raw.op_id, "invalid");
   }
   try {
-    return await withSyncTx(pool, (tx) => applyOp(tx, userId, parsed.data, hooks));
+    return await withSyncTx(pool, (tx) => applyOp(tx, { userId, sessionId }, parsed.data, hooks));
   } catch (err) {
     const code = opCannotApply(err);
     if (!code) throw err;
@@ -174,17 +175,24 @@ async function previousResult(db: pg.Pool | pg.PoolClient, userId: string, opId:
   return rows[0]?.result ?? { op_id: opId, status: "skipped" };
 }
 
+/** Who pushed an op: the user, and the session (device) whose own changes it may override. */
+export interface Pusher {
+  userId: string;
+  sessionId: string;
+}
+
 /** Applies one pushed op under the conflict rules. Call inside `withSyncTx`. */
 export async function applyOp(
   client: pg.PoolClient,
-  userId: string,
+  pusher: Pusher,
   op: Op,
   hooks: ApplyHooks = {},
 ): Promise<OpResult> {
+  const { userId } = pusher;
   const { rowCount: seen } = await client.query("SELECT 1 FROM processed_ops WHERE op_id = $1", [op.op_id]);
   if (seen) return previousResult(client, userId, op.op_id);
 
-  const { result, before, changed } = await applyRules(client, userId, op);
+  const { result, before, changed } = await applyRules(client, pusher, op);
   if (op.entity === "series" && changed.length > 0 && hooks.onSeriesOp) {
     const series = (await lockRow(client, "series", userId, op.id)) as unknown as SeriesRow;
     await hooks.onSeriesOp({ client, userId, op, before: before as unknown as SeriesRow | null, series, changed });
@@ -213,7 +221,15 @@ function outcome(
   return { result: { status, ...result }, before, changed };
 }
 
-async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promise<Outcome> {
+/**
+ * Whether a field changed after `base` by anyone but `sessionId`: another device or a server
+ * job. The pushing device's own earlier changes never make its later edits stale.
+ */
+function changedByOther(fv: FieldVersion | undefined, base: number, sessionId: string): boolean {
+  return fv !== undefined && fv.version > base && fv.by !== sessionId;
+}
+
+async function applyRules(client: pg.PoolClient, { userId, sessionId }: Pusher, op: Op): Promise<Outcome> {
   const table = TABLE[op.entity];
 
   if (op.kind === "create") {
@@ -241,6 +257,7 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
       table,
       row,
       op.entity === "todo" ? { deleted_at: now, deleted_by: "user" } : { deleted_at: now },
+      sessionId,
     );
     if (op.entity === "category") {
       // Its todos and series become uncategorized.
@@ -249,7 +266,7 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
           `SELECT * FROM ${t} WHERE user_id = $1 AND category_id = $2 AND deleted_at IS NULL FOR UPDATE`,
           [userId, op.id],
         );
-        for (const r of rows) await writeRow(client, t, r, { category_id: null });
+        for (const r of rows) await writeRow(client, t, r, { category_id: null }, sessionId);
       }
     }
     return outcome("applied", { before: row, changed: ["deleted_at"] });
@@ -257,7 +274,7 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
 
   if (op.kind === "set_done") {
     // No competing done change: apply as is. Both sides changed it: done wins.
-    const conflict = op.base_version < (row.field_versions.done ?? 0);
+    const conflict = changedByOther(row.field_versions.done, op.base_version, sessionId);
     const done = conflict ? (row.done as boolean) || op.done : op.done;
     if (conflict && done !== op.done) return outcome("dropped", { dropped_fields: ["done"] });
     const changes: Record<string, unknown> = { done };
@@ -267,7 +284,7 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
       const overrides = addOverrides(current, ["done"]);
       if (overrides !== current) changes.overridden_fields = overrides;
     }
-    await writeRow(client, table, row, changes);
+    await writeRow(client, table, row, changes, sessionId);
     return outcome("applied", { before: row, changed: ["done"] });
   }
 
@@ -275,13 +292,13 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
   const isInstance = op.entity === "todo" && row.series_id != null;
   if (isInstance && "title" in op.fields) return outcome("rejected", { reason: "instance_title" });
 
-  // Each field applies only if the server hasn't changed it since base_version.
+  // Each field applies unless another device or a server job changed it since base_version.
   const changes: Record<string, unknown> = {};
   const dropped: string[] = [];
   for (const [field, value] of Object.entries(op.fields)) {
     if (value === undefined) continue;
-    if (op.base_version >= (row.field_versions[field] ?? 0)) changes[field] = value;
-    else dropped.push(field);
+    if (changedByOther(row.field_versions[field], op.base_version, sessionId)) dropped.push(field);
+    else changes[field] = value;
   }
   const changed = Object.keys(changes);
   if (changed.length === 0) return outcome("dropped", { dropped_fields: dropped });
@@ -292,7 +309,7 @@ async function applyRules(client: pg.PoolClient, userId: string, op: Op): Promis
     const overrides = addOverrides(current, changed);
     if (overrides !== current) changes.overridden_fields = overrides;
   }
-  await writeRow(client, table, row, changes);
+  await writeRow(client, table, row, changes, sessionId);
   return outcome("applied", { before: row, changed, dropped_fields: dropped });
 }
 
@@ -316,19 +333,21 @@ async function liveCategory(client: pg.PoolClient, userId: string, categoryId: u
 }
 
 /**
- * Writes `changes` to a locked row: version += 1, seq = next, and every changed
- * field's field_versions entry = the new version. Server jobs must use this too,
- * so a stale client edit loses only the fields a job touched.
+ * Writes `changes` to a locked row: version += 1, seq = next, and every changed field's
+ * field_versions entry = `{ version: new version, by }`, where `by` is the pushing session's
+ * id, or `SERVER_WRITER` for server jobs. Jobs must use this too, so a stale client edit
+ * loses only the fields a job (or another device) touched.
  */
 export async function writeRow(
   client: pg.PoolClient,
   table: string,
   row: Pick<Row, "id" | "version" | "field_versions">,
   changes: Record<string, unknown>,
+  by: string,
 ): Promise<void> {
   const version = row.version + 1;
   const fieldVersions = { ...row.field_versions };
-  for (const field of Object.keys(changes)) fieldVersions[field] = version;
+  for (const field of Object.keys(changes)) fieldVersions[field] = { version, by };
   const cols = Object.keys(changes);
   await client.query(
     `UPDATE ${table}

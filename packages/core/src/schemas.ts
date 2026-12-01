@@ -19,12 +19,22 @@ export const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 export const OverdueBehavior = z.enum(["move_forward", "stay"]);
 export type OverdueBehavior = z.infer<typeof OverdueBehavior>;
 
+/** `FieldVersion.by` for changes made by the server itself (rollover, series propagation, other jobs). */
+export const SERVER_WRITER = "server";
+
+/**
+ * When a field last changed and who changed it: the session id of the device whose push
+ * changed it, or `SERVER_WRITER`. A stale edit loses a field only to another writer (ADR 0001).
+ */
+export const FieldVersion = z.object({ version: z.number().int().nonnegative(), by: z.string().min(1) });
+export type FieldVersion = z.infer<typeof FieldVersion>;
+
 /** Columns every synced table (categories, series, todos) carries. */
 const syncColumns = {
   id: z.uuid(),
   version: z.number().int().nonnegative(),
-  /** Field name -> `version` at which it last changed (`done` included). */
-  field_versions: z.record(z.string(), z.number().int().nonnegative()),
+  /** Field name -> when it last changed and who changed it (`done` included). */
+  field_versions: z.record(z.string(), FieldVersion),
   /** Pull cursor from the server's global sequence. */
   seq: z.number().int().nonnegative(),
   /** Tombstone; rows are never hard-deleted. */

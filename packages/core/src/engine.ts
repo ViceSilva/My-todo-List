@@ -74,14 +74,6 @@ export class SyncEngine {
   private readonly now: () => Date;
   private readonly listeners = new Set<(e: ChangeEvent) => void>();
   private readonly rejectListeners = new Set<(e: RejectedOp) => void>();
-  /**
-   * Ops sent but not answered yet: in flight, or sent in a push whose answer never arrived
-   * (the server may have applied them). Never merged into, and pushed again before anything
-   * else; the server answers a replay with the op's original result.
-   */
-  private inFlight = new Set<string>();
-  /** Per row (`entity:id`) pushed but not yet pulled: the versions our own applied ops made. */
-  private ownVersions = new Map<string, Set<number>>();
   private running: Promise<void> | null = null;
   private live: { opts: LiveOptions; socket: SocketLike | null; attempt: number; timers: Set<ReturnType<typeof setTimeout>> } | null = null;
   private again = false;
@@ -189,14 +181,15 @@ export class SyncEngine {
   }
 
   /**
-   * Two edits to one row with the same base would make the server drop the second one's
-   * fields (it sees its own first edit as a newer change), so an update folds into the
-   * row's queued, unsent create or update, and a set_done replaces an unsent set_done.
+   * Keeps the outbox short: an update folds into the row's queued create or update, and a
+   * set_done replaces a queued set_done. Never into an op marked sent: the server may have
+   * applied it already and would answer its replay without applying the folded fields.
+   * (Separate ops on one row are fine: the server never counts this device's own earlier
+   * changes against its later edits.)
    */
   private async enqueue(tx: StorageTx, op: Op): Promise<void> {
-    const queued = (await tx.outbox()).filter(
-      (o) => o.entity === op.entity && o.id === op.id && !this.inFlight.has(o.op_id),
-    );
+    const sent = new Set(await tx.sentOps());
+    const queued = (await tx.outbox()).filter((o) => o.entity === op.entity && o.id === op.id && !sent.has(o.op_id));
     const last = queued.at(-1);
     if (op.kind === "update") {
       const target = queued.filter((o) => o.kind === "create" || o.kind === "update").at(-1);
@@ -319,18 +312,18 @@ export class SyncEngine {
 
   /** Pushes the outbox in order, in chunks of at most `PUSH_MAX_OPS`. */
   private async pushOutbox(): Promise<void> {
-    // Ops queued after this starts wait for the next round, after the pull has rebased them.
-    const outbox = await this.storage.transaction((tx) => tx.outbox());
-    // An unanswered push goes again alone first: ops queued behind it were based on versions from
-    // before it, so they wait for the pull that rebases them over its (replayed) results.
-    const unanswered = outbox.filter((o) => this.inFlight.has(o.op_id));
-    this.inFlight = new Set(unanswered.map((o) => o.op_id));
-    if (unanswered.length > 0 && unanswered.length < outbox.length) this.again = this.againPush = true;
-    const queued = new Set((unanswered.length > 0 ? unanswered : outbox).map((o) => o.op_id));
+    // Ops queued after this starts wait for the next round. Ops sent before (their answer never
+    // arrived) go again, first, since they head the outbox; the server answers a replay with the
+    // op's original result.
+    const queued = new Set((await this.storage.transaction((tx) => tx.outbox())).map((o) => o.op_id));
     for (;;) {
-      // Re-read each round: unsent ops may have been merged into while a chunk was in flight.
-      const outbox = await this.storage.transaction((tx) => tx.outbox());
-      const ops = outbox.filter((o) => queued.has(o.op_id)).slice(0, PUSH_MAX_OPS);
+      // Re-read each round (unsent ops may have been merged into meanwhile) and mark the chunk
+      // sent in the same transaction, so nothing folds into it after it was read.
+      const ops = await this.storage.transaction(async (tx) => {
+        const chunk = (await tx.outbox()).filter((o) => queued.has(o.op_id)).slice(0, PUSH_MAX_OPS);
+        await tx.markSent(chunk.map((o) => o.op_id));
+        return chunk;
+      });
       if (ops.length === 0) return;
       const rejected = await this.pushChunk(ops);
       for (const e of rejected) for (const l of this.rejectListeners) l(e);
@@ -340,20 +333,12 @@ export class SyncEngine {
 
   /** Pushes one chunk and removes its ops from the outbox. Returns the ops the server rejected. */
   private async pushChunk(ops: Op[]): Promise<RejectedOp[]> {
-    for (const o of ops) this.inFlight.add(o.op_id);
     const res = PushResponse.parse(await this.transport.push(ops));
     const byId = new Map(ops.map((o) => [o.op_id, o]));
     const rejected: RejectedOp[] = [];
     for (const r of res.results) {
       const op = byId.get(r.op_id);
-      if (!op) continue;
-      if (r.status === "rejected") rejected.push({ op, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
-      if (r.status === "applied" && r.versions) {
-        const key = `${op.entity}:${op.id}`;
-        const own = this.ownVersions.get(key) ?? new Set<number>();
-        for (let v = r.versions.from + 1; v <= r.versions.to; v++) own.add(v);
-        this.ownVersions.set(key, own);
-      }
+      if (op && r.status === "rejected") rejected.push({ op, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
     }
     const done = res.results.filter((r) => byId.has(r.op_id)).map((r) => r.op_id);
     if (done.length === 0) throw new Error("push answered none of the ops sent");
@@ -362,8 +347,7 @@ export class SyncEngine {
       await tx.removeOps(done);
       for (const { op } of rejected) await this.revert(tx, op);
     });
-    // Answered ops leave the outbox; any op left unanswered is sent again next time.
-    for (const id of done) this.inFlight.delete(id);
+    // Any op left unanswered stays queued, marked sent, and goes again next time.
     return rejected;
   }
 
@@ -396,34 +380,12 @@ export class SyncEngine {
       ];
       // The server is the truth: overwrite, then re-apply still-pending ops on top.
       for (const [entity, row] of pulled) await tx.putRow(TABLE[entity], row as never);
-      const pending = await tx.outbox();
-      for (const op of pending) await applyLocal(tx, op, this.now());
-      await this.rebaseOwnEdits(tx, pulled, pending);
+      // Pending ops keep the base they were built from: the server never counts this device's
+      // own earlier changes against them (ADR 0001).
+      for (const op of await tx.outbox()) await applyLocal(tx, op, this.now());
       await tx.setCursor(res.seq);
     });
     if (changed) this.emit("pull");
-  }
-
-  /**
-   * An edit queued while our earlier op on the same row was in flight carries a base from
-   * before that op (a new row's base is even 0, while the server created it at 1), so the
-   * server would treat our own earlier op as a competing change. If every version between a
-   * pending op's base and the pulled version was made by our own ops, move its base up to
-   * the pulled version; otherwise keep it (someone else's change wins, field by field).
-   */
-  private async rebaseOwnEdits(tx: StorageTx, pulled: [Entity, Rows[Table]][], pending: Op[]): Promise<void> {
-    for (const [entity, row] of pulled) {
-      const key = `${entity}:${row.id}`;
-      const own = this.ownVersions.get(key);
-      if (!own) continue;
-      this.ownVersions.delete(key);
-      for (const op of pending) {
-        if (op.entity !== entity || op.id !== row.id || op.kind === "create" || op.base_version >= row.version) continue;
-        let onlyOurs = true;
-        for (let v = op.base_version + 1; v <= row.version && onlyOurs; v++) onlyOurs = own.has(v);
-        if (onlyOurs) await tx.replaceOp({ ...op, base_version: row.version });
-      }
-    }
   }
 
   private emit(source: ChangeEvent["source"]): void {

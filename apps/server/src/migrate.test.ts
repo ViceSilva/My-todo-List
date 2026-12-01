@@ -44,6 +44,20 @@ describe.skipIf(!DATABASE_URL)("migrations", () => {
     await expect(insert()).rejects.toThrow(/duplicate key/);
   });
 
+  it("turns old plain-number field versions into server-written entries", async () => {
+    const id = randomUUID();
+    await pool.query(
+      `INSERT INTO todos (id, user_id, seq, title, sort_key, version, field_versions)
+       VALUES ($1, $2, nextval('sync_seq'), 'Old', 'a0', 3, '{"title": 2, "done": 3}')`,
+      [id, userId],
+    );
+    await pool.query("DELETE FROM schema_migrations WHERE name = '003_field_version_writers.sql'");
+    await migrate(pool);
+    const { rows } = await pool.query("SELECT field_versions FROM todos WHERE id = $1", [id]);
+    expect(rows[0].field_versions).toEqual({ title: { version: 2, by: "server" }, done: { version: 3, by: "server" } });
+    await pool.query("DELETE FROM todos WHERE id = $1", [id]);
+  });
+
   it("orders sort_key bytewise", async () => {
     for (const k of ["a", "B", "Zz", "a0"]) {
       await pool.query(
