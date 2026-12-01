@@ -1,6 +1,7 @@
 import { buildApp } from "./app.ts";
 import { createPool } from "./db.ts";
 import { migrate } from "./migrate.ts";
+import { seriesHook } from "./series.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -15,6 +16,7 @@ const app = await buildApp({
   pool,
   logger: true,
   trustProxy: process.env.TRUST_PROXY === "true",
+  onSeriesOp: seriesHook(),
 });
 await app.listen({ host: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000) });
 
