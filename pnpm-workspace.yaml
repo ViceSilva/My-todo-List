@@ -7,3 +7,7 @@ onlyBuiltDependencies:
   - argon2
   - better-sqlite3
   - electron
+
+# Squirrel.Windows helper pulled in by electron-builder; the app ships NSIS, so its postinstall isn't needed.
+ignoredBuiltDependencies:
+  - electron-winstaller

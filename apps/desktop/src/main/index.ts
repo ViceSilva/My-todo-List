@@ -2,12 +2,14 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, app, ipcMain, safeStorage, session } from "electron";
+import electronUpdater from "electron-updater";
 import WebSocket from "ws";
 import type { SocketLike } from "@todo/core";
 import { API_METHODS, EVENT_CHANNEL } from "../shared/api.ts";
 import { createDesktop } from "./desktop.ts";
 import { isAllowedNavigation, webPreferences } from "./hardening.ts";
 import { SqliteStorage } from "./sqliteStorage.ts";
+import { startAutoUpdate } from "./updates.ts";
 
 // Electron entry: wires the testable pieces (desktop.ts, sqliteStorage.ts) to the real window.
 
@@ -64,6 +66,13 @@ app.whenReady().then(() => {
   win.on("focus", () => desktop.focus());
   win.once("ready-to-show", () => win?.show());
   void win.loadURL(appUrl);
+
+  // electron-updater is CommonJS: take autoUpdater off the default export.
+  startAutoUpdate({
+    isPackaged: app.isPackaged,
+    updater: electronUpdater.autoUpdater,
+    onError: (e) => console.error("update check failed", e),
+  });
 
   app.on("second-instance", () => {
     if (win?.isMinimized()) win.restore();
