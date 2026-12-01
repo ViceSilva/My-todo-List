@@ -1,36 +1,81 @@
 # Todo
 
 Weekly todo planner: an Electron desktop app with an offline copy, synced through a small Node + Postgres server.
-Spec and architecture: the "Todo App — Product Spec" doc (tabs: Tab 1, Architecture, App design).
+Spec and architecture: `docs/architecture.md`, `GLOSSARY.md` and the ADRs in `docs/adr/`.
 
 ```
-packages/core   shared zod schemas, Chile dates, sort keys, sync engine (push, pull, rebase, WebSocket)
-apps/server     Fastify API, conflict rules, series + nightly rollover, auth
-apps/desktop    Electron + React; local SQLite (node:sqlite) + outbox
-deploy/         docker compose: Postgres, server, Caddy (HTTPS + HSTS), nightly pg_dump
+packages/core   shared zod schemas, Chile dates, sort keys, recurrence, client sync engine (push, pull, WebSocket)
+apps/server     Fastify API, auth, sync + conflict rules, series generation, nightly rollover
+apps/desktop    Electron + React; local SQLite (better-sqlite3) + outbox; NSIS installer + auto-update
+deploy/         production docker compose: Postgres, server, Caddy (HTTPS + HSTS), nightly pg_dump
 ```
 
 ## Develop
 
-Needs Node 24+, pnpm 10 and Docker.
+Needs Node 24+ (the server and scripts run `.ts` files directly), pnpm 10 and Docker. Windows for the desktop installer.
 
 ```sh
 pnpm install
-docker compose -f docker-compose.dev.yml up -d          # Postgres on :5432
+docker compose -f docker-compose.dev.yml up -d          # Postgres on :5432 (user/password/db: todo)
 cp apps/server/.env.example apps/server/.env
-PASSWORD='a long password' pnpm --filter server create-user you@example.com
+pnpm --filter server create-user you@example.com        # prompts for a password (12+ chars)
 pnpm dev:server                                          # http://localhost:3000
 pnpm dev:desktop                                         # sign in with server http://localhost:3000
 ```
 
-Tests: `DATABASE_URL=postgres://todo:todo@localhost:5432/todo pnpm test` (without `DATABASE_URL` the Postgres tests are skipped).
+Server environment (`apps/server/.env`, read by `dev` and `create-user`):
+
+| Variable       | Default     | Meaning                                                        |
+| -------------- | ----------- | -------------------------------------------------------------- |
+| `DATABASE_URL` | (required)  | Postgres connection string; migrations run at startup          |
+| `HOST`         | `127.0.0.1` | Listen address                                                 |
+| `PORT`         | `3000`      | Listen port                                                    |
+| `TRUST_PROXY`  | `false`     | `true` only behind Caddy, so rate limiting sees the client IP |
+
+The desktop app's `better-sqlite3` needs a build for Electron's ABI. `dev`, `build` and `dist` fetch the prebuilt
+binary into `apps/desktop/native/electron/` first (`pnpm --filter desktop native` does just that step), while
+`node_modules` keeps the Node build for the tests. If `node_modules/electron/dist` is missing after install, run
+`node node_modules/electron/install.js` in `apps/desktop`.
+
+## Test
+
+```sh
+pnpm test                     # all packages; server Postgres tests are skipped
+pnpm typecheck
+```
+
+The server's Postgres tests run when `DATABASE_URL` is set. They **drop and recreate the `public` schema**, so point
+them at a throwaway database, not your dev one:
+
+```sh
+docker compose -f docker-compose.dev.yml exec postgres createdb -U todo todo_test
+DATABASE_URL=postgres://todo:todo@localhost:5432/todo_test pnpm test
+```
+
+Desktop tests run in plain Node (SQLite in memory, fake server, jsdom for the UI); no Electron needed.
 
 ## Deploy
 
-1. Point a DNS name (e.g. `api.example.com`) at your server.
-2. On the server: clone the repo, create `deploy/.env` with `POSTGRES_PASSWORD=...` and `API_DOMAIN=api.example.com`, then `cd deploy && docker compose up -d`.
-3. Create the account: `docker compose exec -e PASSWORD='...' server node src/cli.ts create-user you@example.com`.
-4. Copy `deploy/backups/` off-site on a schedule (the dumps land there nightly).
+Server (one instance only: the nightly scheduler runs in-process):
 
-Desktop installer: set `build.publish.owner` in `apps/desktop/package.json` to your GitHub user, then
-`pnpm --filter desktop dist` (with `GH_TOKEN` set to publish a release; installed apps update themselves from it).
+1. Point a DNS name (e.g. `api.example.com`) at your server.
+2. On the server: clone the repo, `cd deploy && cp .env.example .env`, set `API_DOMAIN` and `POSTGRES_PASSWORD`,
+   then `docker compose up -d --build`. Caddy gets the TLS certificate.
+3. Create the account (prompts for the password):
+   `docker compose exec server node apps/server/src/cli/createUser.ts you@example.com`
+4. Copy `deploy/backups/` off-site on a schedule (`pg_dump` writes there nightly at 02:30 Chile time, 14 days kept).
+
+Desktop installer:
+
+```sh
+pnpm --filter desktop dist    # -> apps/desktop/dist/Todo Setup <version>.exe (not published)
+```
+
+To ship an update through GitHub Releases (installed apps check for it at startup and install on quit):
+
+1. Once: set `build.publish.owner` (and `repo`) in `apps/desktop/package.json`; `owner` is a placeholder.
+2. Bump `version` in `apps/desktop/package.json`.
+3. `GH_TOKEN=<token with repo scope> pnpm --filter desktop dist --publish always` uploads the installer,
+   blockmap and `latest.yml` to a draft release; publish the release on GitHub.
+
+The installer is unsigned, so Windows SmartScreen warns on first install.
