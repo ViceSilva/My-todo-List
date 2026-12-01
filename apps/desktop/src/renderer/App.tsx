@@ -1,35 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useState, type FormEvent } from "react";
-import { today } from "@todo/core";
+import { useEffect, useState, type FormEvent } from "react";
 import type { Bridge, SessionInfo } from "../shared/api.ts";
+import { ApiContext, useApi } from "./hooks.ts";
+import { Planner } from "./Planner.tsx";
 
-// Session gate: sign-in screen or the signed-in shell. Views (ticket 09) go inside `Shell`.
+// Session gate: sign-in screen or the signed-in shell with the planner.
 
-const ApiContext = createContext<Bridge | null>(null);
-
-/** The `window.todo` bridge (injected so tests can pass a fake). */
-export function useApi(): Bridge {
-  const api = useContext(ApiContext);
-  if (!api) throw new Error("useApi outside <App>");
-  return api;
-}
-
-/** Runs `query` now and again after every change event; `deps` re-run it too. */
-export function useLiveQuery<T>(query: (api: Bridge) => Promise<T>, deps: unknown[]): T | undefined {
-  const api = useApi();
-  const [value, setValue] = useState<T>();
-  const run = useCallback(query, deps);
-  useEffect(() => {
-    let current = true;
-    const refresh = () => void run(api).then((v) => current && setValue(v));
-    refresh();
-    const off = api.onEvent((e) => e.kind === "changed" && refresh());
-    return () => {
-      current = false;
-      off();
-    };
-  }, [api, run]);
-  return value;
-}
+export { useApi, useLiveQuery } from "./hooks.ts";
 
 export function App({ api }: { api: Bridge }) {
   const [session, setSession] = useState<SessionInfo | null>(null);
@@ -99,29 +75,17 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   );
 }
 
-/** Signed-in shell. Placeholder content until the views land (ticket 09). */
+/** Signed-in shell: account bar and the planner. */
 function Shell({ email, onSignOut }: { email: string; onSignOut: () => void }) {
-  const day = today(new Date());
-  const todos = useLiveQuery((api) => api.todosBetween(day, day), [day]);
   return (
     <div className="shell">
       <header className="topbar">
-        <span>{email}</span>
-        <button type="button" onClick={onSignOut}>
+        <span className="account">{email}</span>
+        <button type="button" className="quiet" onClick={onSignOut}>
           Sign out
         </button>
       </header>
-      <main>
-        <h2>Today</h2>
-        <ul>
-          {todos?.map((t) => (
-            <li key={t.id} className={t.done ? "done" : undefined}>
-              {t.start_time && <time>{t.start_time} </time>}
-              {t.title}
-            </li>
-          ))}
-        </ul>
-      </main>
+      <Planner />
     </div>
   );
 }
