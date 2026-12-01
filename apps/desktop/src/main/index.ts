@@ -33,6 +33,7 @@ app.whenReady().then(() => {
   const desktop = createDesktop({
     storage,
     sessionFile: join(data, "session.bin"),
+    settingsFile: join(data, "settings.json"),
     secrets: {
       isAvailable: () => safeStorage.isEncryptionAvailable(),
       encrypt: (s) => safeStorage.encryptString(s),

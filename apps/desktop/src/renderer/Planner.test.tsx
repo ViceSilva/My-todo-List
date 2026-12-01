@@ -1,63 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Todo } from "@todo/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bridge, DesktopEvent } from "../shared/api.ts";
+import { fakeBridge, todo } from "./testBridge.ts";
 import { App } from "./App.tsx";
 
 // The planner views against a fake bridge holding todos in memory. "Today" is Tue 2026-12-01.
-
-let n = 0;
-function todo(over: Partial<Todo>): Todo {
-  n++;
-  return {
-    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-    version: 1,
-    field_versions: {},
-    seq: 1,
-    deleted_at: null,
-    title: `todo ${n}`,
-    description: null,
-    start_time: null,
-    duration_min: null,
-    category_id: null,
-    overdue_behavior: "move_forward",
-    date: "2026-12-01",
-    sort_key: "a0",
-    done: false,
-    series_id: null,
-    series_date: null,
-    overridden_fields: [],
-    deleted_by: null,
-    ...over,
-  };
-}
-
-function fakeBridge(todos: Todo[]) {
-  const listeners = new Set<(e: DesktopEvent) => void>();
-  const changed = () => listeners.forEach((l) => l({ kind: "changed", source: "local" }));
-  const bridge = {
-    session: vi.fn(async () => ({ signedIn: true as const, serverUrl: "https://todo.example.com", email: "me@example.com" })),
-    todosBetween: vi.fn(async (from: string, to: string) => todos.filter((t) => t.date !== null && t.date >= from && t.date <= to)),
-    backlog: vi.fn(async () => todos.filter((t) => t.date === null)),
-    categories: vi.fn(async () => [{ id: "c1", name: "Work", color: "#2f6fde", version: 1, field_versions: {}, seq: 1, deleted_at: null }]),
-    series: vi.fn(async () => []),
-    createTodo: vi.fn(async () => "new-id"),
-    editTodo: vi.fn(async () => changed()),
-    moveTodo: vi.fn(async () => changed()),
-    toggleDone: vi.fn(async (id: string) => {
-      const t = todos.find((x) => x.id === id)!;
-      t.done = !t.done;
-      changed();
-    }),
-    deleteTodo: vi.fn(async () => changed()),
-    onEvent: (l: (e: DesktopEvent) => void) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-  } as Partial<Bridge> as Bridge;
-  return bridge;
-}
 
 const column = (name: string) => screen.getByRole("region", { name });
 const titlesIn = (el: HTMLElement) => within(el).queryAllByRole("listitem").map((li) => li.getAttribute("data-title"));
@@ -86,7 +33,7 @@ describe("Planner", () => {
     expect(days).toEqual(["Mon, Nov 30", "Tue, Dec 1", "Wed, Dec 2", "Thu, Dec 3", "Fri, Dec 4", "Sat, Dec 5", "Sun, Dec 6", "Backlog"]);
     expect(titlesIn(column("Tue, Dec 1"))).toEqual(["Call mom", "Write report", "Dentist"]);
     expect(titlesIn(column("Sun, Dec 6"))).toEqual(["Gym"]);
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-30", "2026-12-06");
+    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-30", "2026-12-06", undefined);
   });
 
   it("arrows move one chunk of the current view, and the view can be switched", async () => {
@@ -96,7 +43,7 @@ describe("Planner", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Next week" }));
     await screen.findByRole("region", { name: "Mon, Dec 7" });
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-12-07", "2026-12-13");
+    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-12-07", "2026-12-13", undefined);
 
     fireEvent.click(screen.getByRole("button", { name: "Workweek" }));
     await vi.waitFor(() => expect(screen.getAllByRole("region")).toHaveLength(6));
@@ -105,7 +52,7 @@ describe("Planner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     await screen.findByRole("region", { name: "Mon, Nov 23" });
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-23", "2026-11-27");
+    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-23", "2026-11-27", undefined);
 
     // The day view starts on the Monday shown, then steps a day at a time.
     fireEvent.click(screen.getByRole("button", { name: "Day" }));

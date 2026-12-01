@@ -1,4 +1,5 @@
 import type { Category, Series, SyncEngine, Todo } from "@todo/core";
+import type { Settings } from "./settings.ts";
 
 type Arg<M extends keyof SyncEngine, I extends number = 0> = SyncEngine[M] extends (...a: infer A) => unknown ? A[I] : never;
 
@@ -37,6 +38,10 @@ export interface DesktopApi {
   deleteSeries(id: string): Promise<void>;
   /** Push and pull now (rejects when offline). */
   sync(): Promise<void>;
+
+  /** UI state from the local settings file (works signed out too). */
+  loadSettings(): Promise<Settings>;
+  saveSettings(settings: Settings): Promise<void>;
 }
 
 /** Every method above; the only IPC channels main registers (`todo:<method>`). */
@@ -60,6 +65,8 @@ export const API_METHODS = [
   "editSeries",
   "deleteSeries",
   "sync",
+  "loadSettings",
+  "saveSettings",
 ] as const satisfies readonly (keyof DesktopApi)[];
 
 // Compile-time check that API_METHODS lists every DesktopApi method.

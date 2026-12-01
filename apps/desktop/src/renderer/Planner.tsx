@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type FormEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -12,9 +12,14 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { today, type LocalDate, type Todo } from "@todo/core";
+import { addDays, today, type LocalDate, type Todo } from "@todo/core";
 import { useApi, useLiveQuery } from "./hooks.ts";
+import { useSettings } from "./settings.ts";
 import { chunkDays, endKey, orderBacklog, orderDay, planDrop, stepChunk, type DropTarget, type View } from "./planner.ts";
+import { isTextField, shortcutFor, type ShortcutAction } from "./shortcuts.ts";
+import { ShortcutsHelp } from "./ShortcutsHelp.tsx";
+import { CategoryManager } from "./CategoryManager.tsx";
+import { SeriesManager } from "./SeriesEditor.tsx";
 import { TodoEditor } from "./TodoEditor.tsx";
 
 // Week / Workweek / Day views: day columns side by side, the collapsible backlog below,
@@ -22,6 +27,8 @@ import { TodoEditor } from "./TodoEditor.tsx";
 
 /** Opens the editor for a todo. */
 const EditContext = createContext<(todo: Todo) => void>(() => {});
+/** Category id -> color, for the color mark on each todo. */
+const ColorContext = createContext<Map<string, string>>(new Map());
 
 const dayLabel = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const labelOf = (date: LocalDate) => dayLabel.format(new Date(`${date}T00:00:00Z`));
@@ -31,6 +38,8 @@ const VIEWS: { view: View; label: string }[] = [
   { view: "workweek", label: "Workweek" },
   { view: "day", label: "Day" },
 ];
+
+type Panel = "help" | "categories" | "series";
 
 /** Droppable ids: one per todo (drop above it) and one per column (drop at its end). */
 const ON_TODO = "todo:";
@@ -51,13 +60,19 @@ function swallowNextClick() {
 
 export function Planner() {
   const api = useApi();
-  const [view, setView] = useState<View>("week");
-  const [anchor, setAnchor] = useState(() => today(new Date()));
+  const { settings, update } = useSettings();
+  const view = settings.view;
+  const anchor = settings.date ?? today(new Date());
+  const setAnchor = (date: LocalDate) => update({ date });
   const days = chunkDays(view, anchor);
   const from = days[0]!;
   const to = days[days.length - 1]!;
-  const todos = useLiveQuery((a) => a.todosBetween(from, to), [from, to]) ?? [];
-  const backlog = orderBacklog(useLiveQuery((a) => a.backlog(), []) ?? []);
+  const categories = useLiveQuery((a) => a.categories(), []);
+  // A saved filter on a category that has since been deleted shows everything.
+  const filter = settings.categoryId !== null && (categories === undefined || categories.some((c) => c.id === settings.categoryId)) ? settings.categoryId : undefined;
+  const todos = useLiveQuery((a) => a.todosBetween(from, to, filter), [from, to, filter]) ?? [];
+  const backlog = orderBacklog(useLiveQuery((a) => a.backlog(filter), [filter]) ?? []);
+  const colors = new Map((categories ?? []).map((c) => [c.id, c.color]));
   const unit = view === "day" ? "day" : "week";
   const now = today(new Date());
 
@@ -69,10 +84,31 @@ export function Planner() {
 
   const columnOf = (date: LocalDate | null) => (date === null ? backlog : todos.filter((t) => t.date === date));
 
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const closePanel = useCallback(() => setPanel(null), []);
+  const onShortcut = useRef<(a: ShortcutAction) => void>(() => {});
+  onShortcut.current = (action) => {
+    if (action === "help") return setPanel("help");
+    if (action === "today") return setAnchor(now);
+    if (action === "prev" || action === "next") return setAnchor(stepChunk(view, anchor, action === "prev" ? -1 : 1));
+    setAnchor(addDays(anchor, action === "prevWeek" ? -7 : 7));
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Not while typing, and not behind an open dialog (editor, help, managers).
+      if (isTextField(e.target) || document.querySelector('[role="dialog"]')) return;
+      const action = shortcutFor(e);
+      if (!action) return;
+      e.preventDefault();
+      onShortcut.current(action);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   function switchView(next: View) {
     // Entering the day view shows today when it is on screen, else the first day shown.
-    if (next === "day") setAnchor(days.includes(now) ? now : from);
-    setView(next);
+    update(next === "day" ? { view: next, date: days.includes(now) ? now : from } : { view: next });
   }
 
   function onDragStart(e: DragStartEvent) {
@@ -91,18 +127,19 @@ export function Planner() {
 
   return (
     <EditContext.Provider value={setEditing}>
+      <ColorContext.Provider value={colors}>
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
         <div className="planner">
           <nav className="toolbar" aria-label="Navigation">
             <div className="nav-arrows">
               <button type="button" className="arrow" aria-label={`Previous ${unit}`} onClick={() => setAnchor(stepChunk(view, anchor, -1))}>
-                â€¹
+                ‹
               </button>
               <button type="button" className="arrow" aria-label={`Next ${unit}`} onClick={() => setAnchor(stepChunk(view, anchor, 1))}>
-                â€º
+                ›
               </button>
             </div>
-            <span className="range">{from === to ? labelOf(from) : `${labelOf(from)} â€“ ${labelOf(to)}`}</span>
+            <span className="range">{from === to ? labelOf(from) : `${labelOf(from)} – ${labelOf(to)}`}</span>
             <div className="views" role="group" aria-label="View">
               {VIEWS.map((v) => (
                 <button key={v.view} type="button" aria-pressed={view === v.view} onClick={() => switchView(v.view)}>
@@ -110,6 +147,23 @@ export function Planner() {
                 </button>
               ))}
             </div>
+            <button type="button" className="quiet" onClick={() => setPanel("series")}>
+              Series
+            </button>
+            <button type="button" className="quiet" onClick={() => setPanel("categories")}>
+              Categories
+            </button>
+            <select className="filter" aria-label="Category filter" value={filter ?? ""} onChange={(e) => update({ categoryId: e.target.value || null })}>
+              <option value="">All categories</option>
+              {(categories ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="quiet" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (Ctrl+Shift+?)" onClick={() => setPanel("help")}>
+              ?
+            </button>
           </nav>
           <div className={`days cols-${days.length}`}>
             {days.map((date) => (
@@ -120,7 +174,11 @@ export function Planner() {
         </div>
         <DragOverlay dropAnimation={null}>{dragging && <div className="todo drag-overlay">{dragging.title}</div>}</DragOverlay>
         {editing && <TodoEditor key={editing.id} todo={editing} onClose={closeEditor} />}
+        {panel === "help" && <ShortcutsHelp onClose={closePanel} />}
+        {panel === "categories" && <CategoryManager onClose={closePanel} />}
+        {panel === "series" && <SeriesManager onClose={closePanel} />}
       </DndContext>
+      </ColorContext.Provider>
     </EditContext.Provider>
   );
 }
@@ -140,14 +198,16 @@ function DayColumn({ date, todos, when }: { date: LocalDate; todos: Todo[]; when
 }
 
 function Backlog({ todos }: { todos: Todo[] }) {
-  const [open, setOpen] = useState(true);
+  const { settings, update } = useSettings();
+  const open = settings.backlogOpen;
+  const setOpen = (backlogOpen: boolean) => update({ backlogOpen });
   const { setNodeRef, isOver } = useDroppable({ id: "backlog", data: { date: null, before: null } satisfies DropTarget });
   return (
     <section ref={setNodeRef} className={`backlog${open ? "" : " collapsed"}${isOver ? " over" : ""}`} aria-label="Backlog">
       <h2>
         <button type="button" className="backlog-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="chevron" aria-hidden="true">
-            {open ? "â–¾" : "â–¸"}
+            {open ? "▾" : "▸"}
           </span>
           Backlog <span className="count">{todos.length || ""}</span>
         </button>
@@ -180,16 +240,24 @@ function TodoItem({ todo, date }: { todo: Todo; date: LocalDate | null }) {
   const ref = useCallback((el: HTMLLIElement | null) => (drag.setNodeRef(el), drop.setNodeRef(el)), [drag.setNodeRef, drop.setNodeRef]);
   // Only todos with a manual order show the "lands above this" line when hovered.
   const manual = date === null || !todo.start_time;
-  const classes = ["todo", todo.done && "done", drag.isDragging && "dragging", drop.isOver && manual && !drag.isDragging && "drop-above"];
+  const colors = useContext(ColorContext);
+  const color = todo.category_id ? colors.get(todo.category_id) : undefined;
+  const classes = ["todo", todo.done && "done", color && "has-cat", drag.isDragging && "dragging", drop.isOver && manual && !drag.isDragging && "drop-above"];
 
   return (
-    <li ref={ref} className={classes.filter(Boolean).join(" ")} data-title={todo.title} {...drag.listeners}>
+    <li
+      ref={ref}
+      className={classes.filter(Boolean).join(" ")}
+      style={color ? ({ "--cat": color } as CSSProperties) : undefined}
+      data-title={todo.title}
+      {...drag.listeners}
+    >
       <button type="button" className="todo-title" aria-pressed={todo.done} onClick={() => void api.toggleDone(todo.id)}>
         {todo.start_time && date !== null && <time>{todo.start_time} </time>}
         {todo.title}
       </button>
       <button type="button" className="todo-edit" aria-label={`Edit ${todo.title}`} onClick={() => edit(todo)}>
-        â‹¯
+        ⋯
       </button>
     </li>
   );

@@ -552,3 +552,122 @@ button:disabled {
   opacity: 0.5;
   cursor: default;
 }
+
+/* ---- Categories, filter, series, help, theme (ticket 10) --------------------- */
+
+/* Category color: a bar at the todo's left edge. */
+.todo.has-cat .todo-title {
+  padding-left: 9px;
+  box-shadow: inset 3px 0 0 var(--cat);
+}
+
+.toolbar select.filter,
+.topbar select.theme {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.editor h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.editor ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.category-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.category-row input:not([type="color"]) {
+  flex: 1;
+  min-width: 0;
+}
+
+.editor input[type="color"] {
+  width: 34px;
+  height: 30px;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.series-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.series-row .series-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.series-row .series-rule {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.editor fieldset.weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.editor fieldset.weekdays legend {
+  padding: 0 0 4px;
+}
+
+.day-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.help table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.help td {
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.help td:first-child {
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-align: center;
+}

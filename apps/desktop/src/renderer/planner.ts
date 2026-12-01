@@ -2,7 +2,8 @@ import { addDays, keyAfter, keyBetween, weekStart, type LocalDate, type Todo } f
 
 // Pure planner logic: which days a view shows, column ordering, and where a drop lands.
 
-export type View = "week" | "workweek" | "day";
+import type { View } from "../shared/settings.ts";
+export type { View };
 
 const COLUMNS: Record<View, number> = { week: 7, workweek: 5, day: 1 };
 

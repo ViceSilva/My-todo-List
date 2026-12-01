@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -88,6 +88,7 @@ function setup(server = fakeServer(), dir = mkdtempSync(join(tmpdir(), "todo-des
   const desktop = createDesktop({
     storage,
     sessionFile: join(dir, "session.bin"),
+    settingsFile: join(dir, "settings.json"),
     secrets,
     fetch: server.fetch,
     openSocket: sockets.open,
@@ -254,5 +255,30 @@ describe("actions and change events", () => {
     const { api } = setup();
     await signIn(api);
     await expect(api.todosBetween("monday", "2026-12-07")).rejects.toThrow();
+  });
+});
+
+describe("UI settings", () => {
+  it("starts with defaults and keeps saved settings across restarts, signed in or not", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "todo-desktop-"));
+    const first = setup(fakeServer(), dir);
+    expect(await first.api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, theme: "system" });
+
+    const saved = { view: "day", date: "2026-12-03", categoryId: "c1", backlogOpen: false, theme: "dark" } as const;
+    await first.api.saveSettings(saved);
+    first.desktop.close();
+
+    const second = setup(fakeServer(), dir);
+    expect(await second.api.loadSettings()).toEqual(saved);
+  });
+
+  it("falls back to defaults for a corrupt file or bad values, and refuses to save bad values", async () => {
+    const { api, dir } = setup();
+    writeFileSync(join(dir, "settings.json"), "{not json");
+    expect((await api.loadSettings()).view).toBe("week");
+
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ view: "month", date: "soon", categoryId: 7, backlogOpen: "no", theme: "light" }));
+    expect(await api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, theme: "light" });
+    await expect(api.saveSettings({ view: "month" } as never)).rejects.toThrow();
   });
 });

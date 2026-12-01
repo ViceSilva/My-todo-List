@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { LocalDateSchema, SyncEngine, httpTransport, type SocketLike } from "@todo/core";
 import type { DesktopApi, DesktopEvent, SessionInfo, SignInResult } from "../shared/api.ts";
+import { parseSettings, readSettings } from "../shared/settings.ts";
 import type { SqliteStorage } from "./sqliteStorage.ts";
 
 // Main-process logic behind the UI's API: sign-in and the stored session, the sync engine's
@@ -18,6 +19,8 @@ export interface DesktopDeps {
   storage: SqliteStorage;
   /** Where the encrypted session (server URL, email, token) is kept. */
   sessionFile: string;
+  /** UI settings (view, date, filter, backlog, theme) as JSON. */
+  settingsFile: string;
   secrets: SecretBox;
   /** Sends an event to the UI. */
   emit: (e: DesktopEvent) => void;
@@ -160,6 +163,17 @@ export function createDesktop(deps: DesktopDeps) {
         onSyncError(err);
         throw err;
       }
+    },
+
+    async loadSettings() {
+      try {
+        return readSettings(JSON.parse(readFileSync(deps.settingsFile, "utf8")));
+      } catch {
+        return readSettings({});
+      }
+    },
+    async saveSettings(settings) {
+      writeFileSync(deps.settingsFile, JSON.stringify(parseSettings(settings)));
     },
   };
 

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bridge, DesktopEvent, SessionInfo, SignInInput, SignInResult } from "../shared/api.ts";
+import { DEFAULT_SETTINGS } from "../shared/settings.ts";
 import { App } from "./App.tsx";
 
 // The UI against a fake `window.todo` bridge.
@@ -23,6 +24,8 @@ function fakeBridge(opts: { session?: SessionInfo; signIn?: (i: SignInInput) => 
     backlog: vi.fn(async () => []),
     categories: vi.fn(async () => []),
     series: vi.fn(async () => []),
+    loadSettings: vi.fn(async () => DEFAULT_SETTINGS),
+    saveSettings: vi.fn(async () => {}),
     onEvent: (l: (e: DesktopEvent) => void) => {
       listeners.add(l);
       return () => listeners.delete(l);
