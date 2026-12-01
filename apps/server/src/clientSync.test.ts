@@ -34,11 +34,30 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     const http = httpTransport({ baseUrl, token });
     let online = true;
     const guard = <T>(f: () => Promise<T>) => (online ? f() : Promise.reject(new Error("offline")));
-    const transport: Transport = { push: (ops) => guard(() => http.push(ops)), pull: (s) => guard(() => http.pull(s)) };
+    let holds: { pushed: () => void; gate: Promise<void> }[] = [];
+    const transport: Transport = {
+      push: async (ops) => {
+        const hold = holds.shift();
+        if (hold) {
+          hold.pushed();
+          await hold.gate;
+        }
+        return guard(() => http.push(ops));
+      },
+      pull: (s) => guard(() => http.pull(s)),
+    };
     const engine = new SyncEngine({ storage, transport });
     return {
       engine,
       setOnline: (v: boolean) => (online = v),
+      /** Holds the next push before it reaches the server: `pushed` resolves once it is in flight. */
+      holdNextPush: () => {
+        let pushed!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>((r) => (pushed = r));
+        holds.push({ pushed, gate: new Promise<void>((r) => (release = r)) });
+        return { pushed: started, release };
+      },
       todo: (id: string) => storage.transaction((tx) => tx.getRow("todos", id)),
       outbox: () => storage.transaction((tx) => tx.outbox()),
     };
@@ -112,6 +131,42 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     await desktop.engine.sync();
     await laptop.engine.sync();
     expect(await laptop.todo(id)).toMatchObject({ title: "Plan", description: "q1", category_id: null });
+  });
+
+  it("quick successive edits to a new todo all land, each made while the previous op was in flight", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    const createPush = laptop.holdNextPush();
+    const syncing = laptop.engine.sync();
+    await createPush.pushed;
+    await laptop.engine.editTodo(id, { description: "one" }); // U1, made before the create reached the server
+
+    const u1Push = laptop.holdNextPush();
+    createPush.release();
+    await u1Push.pushed;
+    await laptop.engine.editTodo(id, { description: "two" }); // U2, made while U1 is in flight
+    u1Push.release();
+    await syncing;
+    await laptop.engine.sync();
+
+    expect(await laptop.outbox()).toEqual([]);
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ description: "two" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("an edit the server can't store is rejected alone, reverted locally, and later edits still sync", async () => {
+    const id = await laptop.engine.createTodo({ title: "Run", sort_key: "a0" });
+    await laptop.engine.sync();
+    // Simulates an op queued by an older client that didn't bound duration_min.
+    const http = httpTransport({ baseUrl, token });
+    const op = { op_id: crypto.randomUUID(), entity: "todo", kind: "update", id, base_version: 1, fields: { duration_min: 3_000_000_000 } };
+    const res = await http.push([op as never]);
+    expect(res.results[0]).toMatchObject({ status: "rejected" });
+
+    await laptop.engine.editTodo(id, { description: "still syncs" });
+    await laptop.engine.sync();
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ description: "still syncs", duration_min: null });
   });
 
   it("a WebSocket notice makes the other device pull within moments", async () => {

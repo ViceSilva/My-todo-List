@@ -120,9 +120,11 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
 
   it("applies an update based on the current version and bumps version, seq and field versions", async () => {
     const { id, op } = newTodo();
-    await push(op);
+    expect((await push(op)).results[0]!.versions).toEqual({ from: 0, to: 1 });
     const before = await todo(id);
-    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { description: "new", date: null } });
+    const res = await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { description: "new", date: null } });
+    // The version range the op produced, so the client can tell its own changes apart.
+    expect(res.results[0]!.versions).toEqual({ from: 1, to: 2 });
     const after = await todo(id);
     expect(after).toMatchObject({ description: "new", date: null, version: 2 });
     expect(after.seq).toBeGreaterThan(before.seq);
@@ -382,5 +384,85 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
     ]);
     expect(seen[1]!.series).toMatchObject({ id: seriesId, title: "Run", version: 2 });
     expect(seen[1]!.before).toMatchObject({ title: "Gym", version: 1 });
+  });
+});
+
+describe.skipIf(!DATABASE_URL)("a push with an op the server can't apply", () => {
+  let pool: pg.Pool;
+  let app: FastifyInstance;
+  let token: string;
+
+  beforeAll(async () => {
+    pool = await freshDb();
+    const userId = await createUser(pool, "me@example.com", "pw");
+    token = await createSession(pool, userId, "test");
+    // A series titled "Boom" makes Postgres fail inside the op's transaction.
+    const onSeriesOp: SeriesHook = async ({ client, series }) => {
+      if (series.title === "Boom") await client.query("SELECT 1/0");
+    };
+    app = await buildApp({ pool, onSeriesOp });
+  });
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+  });
+
+  async function pushRaw(ops: object[]) {
+    return app.inject({ method: "POST", url: "/sync/push", headers: { authorization: `Bearer ${token}` }, payload: { ops } });
+  }
+  const todoCreate = (fields: object) => ({
+    op_id: randomUUID(),
+    entity: "todo",
+    kind: "create",
+    id: randomUUID(),
+    fields: { title: "T", sort_key: "a0", ...fields },
+  });
+  const pullAll = async () =>
+    (await app.inject({ method: "GET", url: "/sync/pull?since=0", headers: { authorization: `Bearer ${token}` } })).json() as PullResponse;
+
+  it("rejects an op that fails in Postgres on its own, records it, and applies the ops after it", async () => {
+    const before = todoCreate({});
+    const boom = {
+      op_id: randomUUID(),
+      entity: "series",
+      kind: "create",
+      id: randomUUID(),
+      fields: { title: "Boom", rule_type: "daily", start_date: "2026-12-02" },
+    };
+    const after = todoCreate({});
+    const res = await pushRaw([before, boom, after]);
+    expect(res.statusCode, res.body).toBe(200);
+    expect((res.json() as PushResponse).results).toEqual([
+      expect.objectContaining({ op_id: before.op_id, status: "applied" }),
+      expect.objectContaining({ op_id: boom.op_id, status: "rejected", reason: expect.any(String) }),
+      expect.objectContaining({ op_id: after.op_id, status: "applied" }),
+    ]);
+    const pulled = await pullAll();
+    expect(pulled.series.map((s) => s.id)).not.toContain(boom.id);
+    expect(pulled.todos.map((t) => t.id)).toEqual(expect.arrayContaining([before.id, after.id]));
+
+    // Its op_id is recorded: a retry is skipped rather than failing again.
+    const retry = await pushRaw([boom]);
+    expect((retry.json() as PushResponse).results[0]).toMatchObject({ status: "skipped" });
+  });
+
+  it("rejects an op that fails validation on its own (e.g. queued by an older client)", async () => {
+    const before = todoCreate({});
+    const tooBig = todoCreate({ duration_min: 3_000_000_000 });
+    const after = todoCreate({});
+    const res = await pushRaw([before, tooBig, after]);
+    expect(res.statusCode, res.body).toBe(200);
+    expect((res.json() as PushResponse).results.map((r) => [r.op_id, r.status])).toEqual([
+      [before.op_id, "applied"],
+      [tooBig.op_id, "rejected"],
+      [after.op_id, "applied"],
+    ]);
+    const retry = await pushRaw([tooBig]);
+    expect((retry.json() as PushResponse).results[0]).toMatchObject({ status: "skipped" });
+  });
+
+  it("still refuses a malformed request as a whole", async () => {
+    expect((await pushRaw([{ entity: "todo" }])).statusCode).toBe(400);
+    expect((await pushRaw(Array.from({ length: 1001 }, () => todoCreate({})))).statusCode).toBe(400);
   });
 });

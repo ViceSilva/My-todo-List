@@ -91,14 +91,24 @@ export const Op = z.union([
 export type Op = z.infer<typeof Op>;
 export type OpKind = Op["kind"];
 
-export const PushRequest = z.object({ ops: z.array(Op).max(1000) });
+/** Most ops one push may carry; clients push a longer outbox in chunks. */
+export const PUSH_MAX_OPS = 1000;
+
+export const PushRequest = z.object({ ops: z.array(Op).max(PUSH_MAX_OPS) });
 export type PushRequest = z.infer<typeof PushRequest>;
+
+/**
+ * What the server checks of a push as a whole. Each op is validated on its own, so one
+ * invalid op (say, queued by an older client) is rejected alone instead of failing the push.
+ */
+export const PushEnvelope = z.object({ ops: z.array(z.looseObject({ op_id: z.uuid() })).max(PUSH_MAX_OPS) });
 
 /**
  * Outcome of one op: `applied` (something changed), `skipped` (op_id already processed),
  * `dropped` (no effect: row deleted, id already exists, or every field lost its conflict),
- * `rejected` (not allowed, e.g. renaming a series instance). Every outcome is final:
- * the client removes the op from its outbox and the next pull shows the server's truth.
+ * `rejected` (not allowed, e.g. renaming a series instance, or invalid / unstorable). Every
+ * outcome is final: the client removes the op from its outbox and the next pull shows the
+ * server's truth (for `rejected` the client re-pulls the row, since the server didn't touch it).
  */
 export const OpStatus = z.enum(["applied", "skipped", "dropped", "rejected"]);
 export type OpStatus = z.infer<typeof OpStatus>;
@@ -109,6 +119,11 @@ export const OpResult = z.object({
   /** Fields of an update that lost to a newer server change. */
   dropped_fields: z.array(z.string()).optional(),
   reason: z.string().optional(),
+  /**
+   * For an applied op: the row's version before it (0 for a create) and after it. Every version
+   * in between is the op's own, so the client can tell its own edits from other devices'.
+   */
+  versions: z.object({ from: z.number().int().nonnegative(), to: z.number().int().nonnegative() }).optional(),
 });
 export type OpResult = z.infer<typeof OpResult>;
 

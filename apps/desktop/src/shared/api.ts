@@ -10,8 +10,14 @@ export type SessionInfo = { signedIn: false } | { signedIn: true; serverUrl: str
 export type SignInInput = { serverUrl: string; email: string; password: string };
 export type SignInResult = { ok: true } | { ok: false; error: string };
 
-/** Pushed from main to the UI: query again on `changed`; show sign-in on `signed-out`. */
-export type DesktopEvent = { kind: "changed"; source: "local" | "pull" } | { kind: "signed-out" };
+/**
+ * Pushed from main to the UI: query again on `changed`; show sign-in on `signed-out`; tell the
+ * user on `sync-rejected` (the server refused a change, which has been undone locally).
+ */
+export type DesktopEvent =
+  | { kind: "changed"; source: "local" | "pull" }
+  | { kind: "signed-out" }
+  | { kind: "sync-rejected"; message: string };
 
 export interface DesktopApi {
   session(): Promise<SessionInfo>;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MemoryStorage } from "./memoryStorage.ts";
 import { SyncEngine, type Transport } from "./engine.ts";
-import type { Op, PullResponse, PushResponse } from "./sync.ts";
+import { PUSH_MAX_OPS, type Op, type OpResult, type PullResponse, type PushResponse } from "./sync.ts";
 import type { Todo } from "./schemas.ts";
 
 /** Records pushes; acks every op as applied. Pull returns whatever the test queued. */
@@ -11,12 +11,14 @@ function fakeServer() {
   let next: PullResponse = { seq: 0, categories: [], series: [], todos: [] };
   let offline = false;
   let gate: Promise<void> | null = null;
+  let respond: (op: Op) => Partial<OpResult> = () => ({});
   const transport: Transport = {
     async push(ops): Promise<PushResponse> {
       if (offline) throw new Error("offline");
+      if (ops.length > PUSH_MAX_OPS) throw new Error("400 too many ops");
       pushes.push(ops);
       if (gate) await gate;
-      return { seq: 1, results: ops.map((o) => ({ op_id: o.op_id, status: "applied" as const })) };
+      return { seq: 1, results: ops.map((o) => ({ op_id: o.op_id, status: "applied" as const, ...respond(o) })) };
     },
     async pull(since) {
       if (offline) throw new Error("offline");
@@ -35,6 +37,10 @@ function fakeServer() {
     },
     setOffline: (v: boolean) => {
       offline = v;
+    },
+    /** Overrides parts of each op's result (status, versions …); default: plain `applied`. */
+    respondWith: (f: (op: Op) => Partial<OpResult>) => {
+      respond = f;
     },
     /** Holds the next pushes until the returned function is called. */
     holdPushes: () => {
@@ -188,6 +194,7 @@ describe("rebase", () => {
 describe("edits made while a push is in flight", () => {
   it("are not merged into the sent op, and move to the new base when only our edit changed the row", async () => {
     const { server, engine, outbox } = await withTodo();
+    server.respondWith(() => ({ versions: { from: 3, to: 4 } }));
     await engine.editTodo(TODO_ID, { description: "first" });
     const release = server.holdPushes();
     const syncing = engine.sync();
@@ -207,6 +214,7 @@ describe("edits made while a push is in flight", () => {
 
   it("keep their old base when someone else also changed the row", async () => {
     const { server, engine } = await withTodo();
+    server.respondWith(() => ({ versions: { from: 3, to: 4 } }));
     await engine.editTodo(TODO_ID, { description: "first" });
     const release = server.holdPushes();
     const syncing = engine.sync();
@@ -217,6 +225,55 @@ describe("edits made while a push is in flight", () => {
     release();
     await syncing;
     expect(server.pushes[1]).toMatchObject([{ base_version: 3 }]);
+  });
+});
+
+describe("an op the server rejects", () => {
+  it("leaves the outbox, the row reverts to the server's copy, and a rejected event fires", async () => {
+    const { server, engine, row, outbox } = await withTodo();
+    const rejected: unknown[] = [];
+    engine.onRejected((e) => rejected.push(e));
+    await engine.editTodo(TODO_ID, { description: "poison" });
+    await engine.editTodo(TODO_ID, { description: "poison 2" }); // folds into the same op
+    server.respondWith(() => ({ status: "rejected", reason: "db_error:22003" }));
+    // The row hasn't changed on the server, so only a pull from before its seq brings it back.
+    server.serve({ seq: 10, todos: [serverTodo()] });
+    await engine.sync();
+
+    expect(await outbox()).toEqual([]);
+    expect(server.pulls.at(-1)).toBeLessThan(10);
+    expect(await row()).toEqual(serverTodo());
+    expect(rejected).toEqual([
+      { op: expect.objectContaining({ kind: "update", id: TODO_ID }), reason: "db_error:22003" },
+    ]);
+
+    // Later edits sync normally.
+    server.respondWith(() => ({}));
+    await engine.editTodo(TODO_ID, { description: "fine" });
+    await engine.sync();
+    expect(await outbox()).toEqual([]);
+    expect(server.pulls.at(-1)).toBe(10);
+  });
+
+  it("a rejected create removes the local row the server never had", async () => {
+    const { server, engine, storage } = setup();
+    server.respondWith(() => ({ status: "rejected", reason: "invalid" }));
+    const id = await engine.createTodo({ title: "Never", sort_key: "a0" });
+    await engine.sync();
+    expect((await storage.transaction((tx) => tx.getRow("todos", id)))!.deleted_at).not.toBeNull();
+  });
+});
+
+describe("a long outbox", () => {
+  it("is pushed in order, in chunks the server accepts", async () => {
+    const { server, engine, storage } = setup();
+    for (let i = 0; i < PUSH_MAX_OPS + 5; i++) await engine.createTodo({ title: `t${i}`, sort_key: "a0" });
+    await engine.sync();
+    expect(server.pushes.map((p) => p.length)).toEqual([PUSH_MAX_OPS, 5]);
+    expect(server.pushes.flat().map((o) => (o.kind === "create" && o.entity === "todo" ? o.fields.title : ""))).toEqual(
+      Array.from({ length: PUSH_MAX_OPS + 5 }, (_, i) => `t${i}`),
+    );
+    expect(await storage.transaction((tx) => tx.outbox())).toEqual([]);
   });
 });
 

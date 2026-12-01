@@ -55,6 +55,32 @@ describe("Op", () => {
   });
 });
 
+describe("Op values Postgres can store", () => {
+  const update = (fields: object) => ({ op_id, entity: "todo", kind: "update", id, base_version: 1, fields });
+  const ok = (fields: object) => Op.safeParse(update(fields)).success;
+
+  it("bounds duration_min to the integer column", () => {
+    expect(ok({ duration_min: 2_147_483_647 })).toBe(true);
+    expect(ok({ duration_min: 2_147_483_648 })).toBe(false);
+  });
+
+  it("rejects text Postgres refuses (NUL) or absurdly long", () => {
+    expect(ok({ title: "a\u0000b" })).toBe(false);
+    expect(ok({ description: "x".repeat(100_001) })).toBe(false);
+    expect(ok({ title: "x".repeat(1001) })).toBe(false);
+    expect(ok({ sort_key: "a".repeat(10_001) })).toBe(false);
+    expect(ok({ title: "x".repeat(1000), description: "y".repeat(100_000) })).toBe(true);
+    const cat = (name: string) =>
+      Op.safeParse({ op_id, entity: "category", kind: "create", id, fields: { name, color: "#112233" } }).success;
+    expect(cat("x".repeat(1001))).toBe(false);
+  });
+
+  it("rejects year 0000, which Postgres dates don't have", () => {
+    expect(ok({ date: "0000-01-01" })).toBe(false);
+    expect(ok({ date: "0001-01-01" })).toBe(true);
+  });
+});
+
 describe("PushRequest", () => {
   it("is an ordered list of ops", () => {
     expect(PushRequest.parse({ ops: [] })).toEqual({ ops: [] });

@@ -149,6 +149,19 @@ button.primary {
   color: var(--danger);
 }
 
+.sync-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  color: var(--danger);
+  border-bottom: 1px solid currentColor;
+}
+
+.sync-notice span {
+  flex: 1;
+}
+
 /* ---- Shell ------------------------------------------------------------------- */
 
 .shell {

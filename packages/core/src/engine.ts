@@ -6,6 +6,7 @@ import {
   CategoryUpdateFields,
   ENTITY_TABLE as TABLE,
   Op,
+  PUSH_MAX_OPS,
   PullResponse,
   PushResponse,
   SeriesCreateFields,
@@ -53,6 +54,9 @@ const retryDelay = (attempt: number) => Math.min(30_000, 1000 * 2 ** attempt);
 /** What changed, so the UI knows to query again. */
 export type ChangeEvent = { source: "local" | "pull" };
 
+/** An op the server refused to apply (`reason` from its result, e.g. `invalid`, `db_error:22003`). */
+export type RejectedOp = { op: Op; reason?: string };
+
 export interface EngineOptions {
   storage: Storage;
   transport: Transport;
@@ -62,7 +66,6 @@ export interface EngineOptions {
 
 
 type UpdateOp = Extract<Op, { kind: "update" }>;
-type Sendable = { base: number; count: number };
 
 export class SyncEngine {
   private readonly storage: Storage;
@@ -70,10 +73,11 @@ export class SyncEngine {
   private readonly newId: () => string;
   private readonly now: () => Date;
   private readonly listeners = new Set<(e: ChangeEvent) => void>();
+  private readonly rejectListeners = new Set<(e: RejectedOp) => void>();
   /** Ops sent in the push now in flight: never merged into. */
   private inFlight = new Set<string>();
-  /** Rows our last push changed: their pre-push version and how many of our ops applied. */
-  private acked = new Map<string, Sendable>();
+  /** Per row (`entity:id`) pushed but not yet pulled: the versions our own applied ops made. */
+  private ownVersions = new Map<string, Set<number>>();
   private running: Promise<void> | null = null;
   private live: { opts: LiveOptions; socket: SocketLike | null; attempt: number; timers: Set<ReturnType<typeof setTimeout>> } | null = null;
   private again = false;
@@ -84,6 +88,15 @@ export class SyncEngine {
     this.transport = opts.transport;
     this.newId = opts.newId ?? (() => crypto.randomUUID());
     this.now = opts.now ?? (() => new Date());
+  }
+
+  /**
+   * Called for each op the server rejected (it could not apply it). The op is gone from the
+   * outbox and its row is back to the server's copy; tell the user their change was lost.
+   */
+  onRejected(listener: (e: RejectedOp) => void): () => void {
+    this.rejectListeners.add(listener);
+    return () => this.rejectListeners.delete(listener);
   }
 
   /** Called after every local write and every pull that changed something. Returns an unsubscribe. */
@@ -300,25 +313,67 @@ export class SyncEngine {
     return this.running;
   }
 
+  /** Pushes the outbox in order, in chunks of at most `PUSH_MAX_OPS`. */
   private async pushOutbox(): Promise<void> {
-    const ops = await this.storage.transaction((tx) => tx.outbox());
-    if (ops.length === 0) return;
+    // Ops queued after this starts wait for the next round, after the pull has rebased them.
+    const queued = new Set((await this.storage.transaction((tx) => tx.outbox())).map((o) => o.op_id));
+    for (;;) {
+      // Re-read each round: unsent ops may have been merged into while a chunk was in flight.
+      const outbox = await this.storage.transaction((tx) => tx.outbox());
+      const ops = outbox.filter((o) => queued.has(o.op_id)).slice(0, PUSH_MAX_OPS);
+      if (ops.length === 0) return;
+      const rejected = await this.pushChunk(ops);
+      for (const e of rejected) for (const l of this.rejectListeners) l(e);
+      if (rejected.length > 0) this.emit("local");
+    }
+  }
+
+  /** Pushes one chunk and removes its ops from the outbox. Returns the ops the server rejected. */
+  private async pushChunk(ops: Op[]): Promise<RejectedOp[]> {
     this.inFlight = new Set(ops.map((o) => o.op_id));
     try {
       const res = PushResponse.parse(await this.transport.push(ops));
       const byId = new Map(ops.map((o) => [o.op_id, o]));
+      const rejected: RejectedOp[] = [];
       for (const r of res.results) {
         const op = byId.get(r.op_id);
-        if (r.status !== "applied" || !op || op.kind === "create") continue;
-        const key = `${op.entity}:${op.id}`;
-        const prev = this.acked.get(key);
-        this.acked.set(key, { base: prev?.base ?? op.base_version, count: (prev?.count ?? 0) + 1 });
+        if (!op) continue;
+        if (r.status === "rejected") rejected.push({ op, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
+        if (r.status === "applied" && r.versions) {
+          const key = `${op.entity}:${op.id}`;
+          const own = this.ownVersions.get(key) ?? new Set<number>();
+          for (let v = r.versions.from + 1; v <= r.versions.to; v++) own.add(v);
+          this.ownVersions.set(key, own);
+        }
       }
-      // Every status is final: the next pull shows the server's truth.
-      await this.storage.transaction((tx) => tx.removeOps(res.results.map((r) => r.op_id)));
+      const done = res.results.filter((r) => byId.has(r.op_id)).map((r) => r.op_id);
+      if (done.length === 0) throw new Error("push answered none of the ops sent");
+      await this.storage.transaction(async (tx) => {
+        // Every status is final: the next pull shows the server's truth.
+        await tx.removeOps(done);
+        for (const { op } of rejected) await this.revert(tx, op);
+      });
+      return rejected;
     } finally {
       this.inFlight = new Set();
     }
+  }
+
+  /**
+   * Undoes a rejected op's local effect. A rejected create never reached the server, so its
+   * row goes; any other row is pulled again by moving the cursor back to just before it.
+   */
+  private async revert(tx: StorageTx, op: Op): Promise<void> {
+    const table = TABLE[op.entity];
+    const row = await tx.getRow(table, op.id);
+    if (!row) return;
+    if (op.kind === "create") {
+      if (row.version !== 0 || row.deleted_at !== null) return; // the server has it after all
+      const deleted = { ...row, deleted_at: this.now().toISOString(), ...(op.entity === "todo" ? { deleted_by: "user" } : {}) };
+      return tx.putRow(table, deleted as never);
+    }
+    // seq 0: never pulled, so the pull after this push brings it anyway.
+    if (row.seq > 0 && row.seq <= (await tx.getCursor())) await tx.setCursor(row.seq - 1);
   }
 
   private async pullChanges(): Promise<void> {
@@ -342,22 +397,23 @@ export class SyncEngine {
   }
 
   /**
-   * An edit queued while our earlier edit to the same row was in flight still carries the
-   * old base, so the server would treat our own earlier edit as a competing change. If the
-   * pulled row's version shows that only our ops touched it since that base, move the
-   * pending ops' base up to it; otherwise keep the old base (someone else's change wins).
+   * An edit queued while our earlier op on the same row was in flight carries a base from
+   * before that op (a new row's base is even 0, while the server created it at 1), so the
+   * server would treat our own earlier op as a competing change. If every version between a
+   * pending op's base and the pulled version was made by our own ops, move its base up to
+   * the pulled version; otherwise keep it (someone else's change wins, field by field).
    */
   private async rebaseOwnEdits(tx: StorageTx, pulled: [Entity, Rows[Table]][], pending: Op[]): Promise<void> {
     for (const [entity, row] of pulled) {
       const key = `${entity}:${row.id}`;
-      const mine = this.acked.get(key);
-      if (!mine) continue;
-      this.acked.delete(key);
-      if (row.version !== mine.base + mine.count) continue;
+      const own = this.ownVersions.get(key);
+      if (!own) continue;
+      this.ownVersions.delete(key);
       for (const op of pending) {
-        if (op.entity === entity && op.id === row.id && op.kind !== "create" && op.base_version === mine.base) {
-          await tx.replaceOp({ ...op, base_version: row.version });
-        }
+        if (op.entity !== entity || op.id !== row.id || op.kind === "create" || op.base_version >= row.version) continue;
+        let onlyOurs = true;
+        for (let v = op.base_version + 1; v <= row.version && onlyOurs; v++) onlyOurs = own.has(v);
+        if (onlyOurs) await tx.replaceOp({ ...op, base_version: row.version });
       }
     }
   }

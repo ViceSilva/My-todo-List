@@ -13,8 +13,8 @@ import {
   type SessionUser,
 } from "./auth.ts";
 import { findUserByEmail } from "./users.ts";
-import { PullQuery, PushRequest, type OpResult } from "@todo/core";
-import { applyOp, currentSeq, pull, withSyncTx, type SeriesHook } from "./sync.ts";
+import { PullQuery, PushEnvelope, type OpResult } from "@todo/core";
+import { currentSeq, pull, pushOp, type SeriesHook } from "./sync.ts";
 import { SyncHub } from "./syncHub.ts";
 
 declare module "fastify" {
@@ -119,12 +119,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     });
 
     authed.post("/sync/push", async (req) => {
-      const { ops } = parse(PushRequest, req.body);
+      const { ops } = parse(PushEnvelope, req.body);
       const userId = req.auth.userId;
       const results: OpResult[] = [];
+      const onReject = (opId: string, err: unknown) => req.log.warn({ err, opId }, "sync op rejected");
       // One transaction per op, in order, so a failure keeps earlier ops applied.
       for (const op of ops) {
-        results.push(await withSyncTx(pool, (tx) => applyOp(tx, userId, op, { onSeriesOp: opts.onSeriesOp })));
+        results.push(await pushOp(pool, userId, op, { onSeriesOp: opts.onSeriesOp, onReject }));
       }
       const seq = await currentSeq(pool, userId);
       if (results.some((r) => r.status === "applied")) hub.notify(userId, seq);

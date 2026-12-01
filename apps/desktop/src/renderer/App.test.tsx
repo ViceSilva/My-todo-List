@@ -69,6 +69,17 @@ describe("App", () => {
     expect(screen.getByLabelText("Password")).toHaveProperty("value", "");
   });
 
+  it("tells the user when the server refused a change, until dismissed", async () => {
+    const { bridge, fire } = fakeBridge({ session: { signedIn: true, serverUrl: "https://todo.example.com", email: "me@example.com" } });
+    render(<App api={bridge} />);
+    await screen.findByText("me@example.com");
+
+    await act(async () => fire({ kind: "sync-rejected", message: "The server couldn't save a change." }));
+    expect((await screen.findByRole("alert")).textContent).toContain("The server couldn't save a change.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("skips the form when a session is stored, and returns to it when the session is revoked", async () => {
     const { bridge, fire } = fakeBridge({ session: { signedIn: true, serverUrl: "https://todo.example.com", email: "me@example.com" } });
     render(<App api={bridge} />);

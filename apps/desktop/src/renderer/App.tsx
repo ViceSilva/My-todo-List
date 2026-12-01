@@ -12,6 +12,8 @@ export { useApi, useLiveQuery } from "./hooks.ts";
 export function App({ api }: { api: Bridge }) {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  /** The latest change the server refused (shown until dismissed). */
+  const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef<Settings | null>(null);
 
   useEffect(() => {
@@ -44,12 +46,23 @@ export function App({ api }: { api: Bridge }) {
   useEffect(() => {
     const refresh = () => void api.session().then(setSession);
     refresh();
-    return api.onEvent((e) => e.kind === "signed-out" && refresh());
+    return api.onEvent((e) => {
+      if (e.kind === "signed-out") refresh();
+      if (e.kind === "sync-rejected") setNotice(e.message);
+    });
   }, [api]);
 
   return (
     <ApiContext.Provider value={api}>
       <SettingsContext.Provider value={store}>
+        {notice && (
+          <div role="alert" className="sync-notice">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
         {session === null || store === null ? null : session.signedIn ? (
           <Shell email={session.email} onSignOut={() => void api.signOut().then(() => api.session().then(setSession))} />
         ) : (

@@ -2,7 +2,7 @@ import type pg from "pg";
 import {
   addOverrides,
   ENTITY_TABLE as TABLE,
-  type Op,
+  Op,
   type OpResult,
   type OverriddenField,
   type PullResponse,
@@ -102,6 +102,50 @@ export interface ApplyHooks {
   onSeriesOp?: SeriesHook;
 }
 
+/** SQLSTATE classes that mean "try again later" (connection, deadlock, resources), not a bad op. */
+const TRANSIENT_SQLSTATE = new Set(["08", "40", "53", "57", "58"]);
+
+/** A Postgres error caused by the op itself (bad data, constraint), so retrying can't help. */
+function opCannotApply(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code)) return null;
+  return TRANSIENT_SQLSTATE.has(code.slice(0, 2)) ? null : code;
+}
+
+/**
+ * Validates and applies one pushed op in its own transaction. An op that is invalid or that
+ * Postgres refuses is `rejected` (its op_id still recorded), so it can't block the ops after it;
+ * transient failures still throw and fail the push, so the client retries.
+ */
+export async function pushOp(
+  pool: pg.Pool,
+  userId: string,
+  raw: { op_id: string },
+  hooks: ApplyHooks & { onReject?: (opId: string, err: unknown) => void } = {},
+): Promise<OpResult> {
+  const parsed = Op.safeParse(raw);
+  if (!parsed.success) {
+    hooks.onReject?.(raw.op_id, parsed.error);
+    return reject(pool, userId, raw.op_id, "invalid");
+  }
+  try {
+    return await withSyncTx(pool, (tx) => applyOp(tx, userId, parsed.data, hooks));
+  } catch (err) {
+    const code = opCannotApply(err);
+    if (!code) throw err;
+    hooks.onReject?.(raw.op_id, err);
+    return reject(pool, userId, raw.op_id, `db_error:${code}`);
+  }
+}
+
+async function reject(pool: pg.Pool, userId: string, opId: string, reason: string): Promise<OpResult> {
+  const { rowCount } = await pool.query(
+    "INSERT INTO processed_ops (op_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    [opId, userId],
+  );
+  return rowCount ? { op_id: opId, status: "rejected", reason } : { op_id: opId, status: "skipped" };
+}
+
 /** Applies one pushed op under the conflict rules. Call inside `withSyncTx`. */
 export async function applyOp(
   client: pg.PoolClient,
@@ -120,7 +164,10 @@ export async function applyOp(
     const series = (await lockRow(client, "series", userId, op.id)) as unknown as SeriesRow;
     await hooks.onSeriesOp({ client, userId, op, before: before as unknown as SeriesRow | null, series, changed });
   }
-  return { op_id: op.op_id, ...result };
+  if (result.status !== "applied") return { op_id: op.op_id, ...result };
+  // Read after the hook, which may bump the row again within this transaction.
+  const after = await lockRow(client, TABLE[op.entity], userId, op.id);
+  return { op_id: op.op_id, ...result, versions: { from: before?.version ?? 0, to: after!.version } };
 }
 
 interface Outcome {

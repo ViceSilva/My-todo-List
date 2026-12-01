@@ -19,6 +19,7 @@ function fakeServer(opts: { password?: string } = {}) {
   let pull: PullResponse = { seq: 0, categories: [], series: [], todos: [] };
   let revoked = false;
   let down = false;
+  let rejecting = false;
   const json = (status: number, body?: unknown) =>
     new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -37,7 +38,8 @@ function fakeServer(opts: { password?: string } = {}) {
     if (url.pathname === "/sync/push") {
       const ops = (body as { ops: Op[] }).ops;
       pushed.push(...ops);
-      return json(200, { seq: 1, results: ops.map((o) => ({ op_id: o.op_id, status: "applied" })) });
+      const status = rejecting ? "rejected" : "applied";
+      return json(200, { seq: 1, results: ops.map((o) => ({ op_id: o.op_id, status, ...(rejecting ? { reason: "invalid" } : {}) })) });
     }
     if (url.pathname === "/sync/pull") {
       const r = pull;
@@ -53,6 +55,8 @@ function fakeServer(opts: { password?: string } = {}) {
     serve: (r: Partial<PullResponse> & { seq: number }) => (pull = { categories: [], series: [], todos: [], ...r }),
     revoke: () => (revoked = true),
     setDown: (v: boolean) => (down = v),
+    /** Every pushed op comes back `rejected`. */
+    setRejecting: (v: boolean) => (rejecting = v),
   };
 }
 
@@ -249,6 +253,20 @@ describe("actions and change events", () => {
 
     expect(events).toContainEqual({ kind: "changed", source: "pull" });
     expect(await api.backlog()).toEqual([serverTodo({ date: null })]);
+  });
+
+  it("tells the UI and logs when the server rejects a change, which is undone locally", async () => {
+    const { api, server, events } = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    cleanups.push(() => warn.mockRestore());
+    await signIn(api);
+    server.setRejecting(true);
+    await api.createTodo({ title: "Too much", date: "2026-12-01", sort_key: "a0" });
+    await api.sync();
+
+    expect(events).toContainEqual({ kind: "sync-rejected", message: expect.stringContaining("Too much") });
+    expect(warn).toHaveBeenCalled();
+    expect(await api.todosBetween("2026-12-01", "2026-12-01")).toEqual([]);
   });
 
   it("validates query arguments from the UI", async () => {

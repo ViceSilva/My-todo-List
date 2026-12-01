@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { HttpError, LocalDateSchema, SyncEngine, httpTransport, type SocketLike } from "@todo/core";
+import { HttpError, LocalDateSchema, SyncEngine, httpTransport, type Op, type SocketLike } from "@todo/core";
 import type { DesktopApi, DesktopEvent, SessionInfo, SignInResult } from "../shared/api.ts";
 import { parseSettings, readSettings } from "../shared/settings.ts";
 import type { SqliteStorage } from "./sqliteStorage.ts";
@@ -46,7 +46,12 @@ export function createDesktop(deps: DesktopDeps) {
   const startEngine = (s: Session) => {
     session = s;
     engine = new SyncEngine({ storage: deps.storage, transport: httpTransport({ baseUrl: s.serverUrl, token: s.token, fetch: doFetch }) });
-    unsubscribe = engine.onChange((e) => deps.emit({ kind: "changed", source: e.source }));
+    const offChange = engine.onChange((e) => deps.emit({ kind: "changed", source: e.source }));
+    const offRejected = engine.onRejected(({ op, reason }) => {
+      console.warn("sync: server rejected op", op.op_id, op.entity, op.kind, op.id, reason);
+      deps.emit({ kind: "sync-rejected", message: rejectedMessage(op, reason) });
+    });
+    unsubscribe = () => (offChange(), offRejected());
     const wsUrl = new URL("/sync/ws", s.serverUrl);
     wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
     engine.start({ openSocket: () => deps.openSocket(wsUrl.href, s.token), onError: onSyncError });
@@ -65,11 +70,14 @@ export function createDesktop(deps: DesktopDeps) {
     rmSync(deps.sessionFile, { force: true });
   };
 
-  /** A 401 means the session was revoked or expired: sign out here too. */
+  /** A 401 means the session was revoked or expired: sign out here too. Other server errors are logged. */
   function onSyncError(err: unknown) {
-    if (session && err instanceof HttpError && err.status === 401) {
+    if (!(err instanceof HttpError)) return; // usually just offline
+    if (session && err.status === 401) {
       forgetSession();
       deps.emit({ kind: "signed-out" });
+    } else {
+      console.warn("sync failed:", err);
     }
   }
 
@@ -181,6 +189,15 @@ export function createDesktop(deps: DesktopDeps) {
     focus: () => engine?.focus(),
     close: stopEngine,
   };
+}
+
+/** A user-facing line for a change the server refused. */
+function rejectedMessage(op: Op, reason: string | undefined): string {
+  const fields = "fields" in op ? (op.fields as { title?: string; name?: string }) : {};
+  const label = fields.title ?? fields.name;
+  const what = { todo: "todo", series: "repeating todo", category: "category" }[op.entity];
+  const subject = label ? `${what} "${label}"` : `a ${what}`;
+  return `The server couldn't save a change to ${subject}${reason ? ` (${reason})` : ""}, so it was undone.`;
 }
 
 function optionalId(id: unknown): string | undefined {

@@ -2,8 +2,17 @@ import { z } from "zod";
 
 // Field names match the data model in docs/architecture.md (snake_case, as stored).
 
-/** Calendar date `YYYY-MM-DD` (validated as a real date). */
-export const LocalDateSchema = z.iso.date();
+// Every value must fit its Postgres column: one the server can't store would fail the op.
+
+/** Calendar date `YYYY-MM-DD` (validated as a real date; Postgres has no year 0000). */
+export const LocalDateSchema = z.iso.date().refine((d) => !d.startsWith("0000"), "year 0000 is not a date");
+/** Postgres `integer`. */
+const INT4_MAX = 2_147_483_647;
+/** A string Postgres `text` accepts (no NUL character), at most `max` characters. */
+const dbText = (max: number) => z.string().max(max).refine((s) => !s.includes("\u0000"), "contains a NUL character");
+export const TITLE_MAX = 1000;
+export const DESCRIPTION_MAX = 100_000;
+export const SORT_KEY_MAX = 10_000;
 /** Time of day `HH:MM`, 24-hour. */
 export const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
@@ -24,16 +33,16 @@ const syncColumns = {
 
 /** Fields shared by a series and its instances. */
 const todoFields = {
-  title: z.string().min(1),
-  description: z.string().nullable(),
+  title: dbText(TITLE_MAX).min(1),
+  description: dbText(DESCRIPTION_MAX).nullable(),
   start_time: TimeOfDay.nullable(),
-  duration_min: z.number().int().positive().nullable(),
+  duration_min: z.number().int().positive().max(INT4_MAX).nullable(),
   category_id: z.uuid().nullable(),
 };
 
 export const Category = z.object({
   ...syncColumns,
-  name: z.string().min(1),
+  name: dbText(TITLE_MAX).min(1),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
 });
 export type Category = z.infer<typeof Category>;
@@ -99,7 +108,7 @@ export const Todo = z.object({
   overdue_behavior: OverdueBehavior,
   /** null = backlog. */
   date: LocalDateSchema.nullable(),
-  sort_key: z.string().min(1),
+  sort_key: dbText(SORT_KEY_MAX).min(1),
   done: z.boolean(),
   series_id: z.uuid().nullable(),
   /** Scheduled date: the date the rule produced; never changes. */
