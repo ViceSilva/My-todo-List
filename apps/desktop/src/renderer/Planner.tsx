@@ -79,6 +79,7 @@ export function Planner() {
   const [editing, setEditing] = useState<Todo | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
   const [dragging, setDragging] = useState<Todo | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
   // A small move threshold keeps plain clicks (toggle done) working.
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
@@ -121,8 +122,21 @@ export function Planner() {
     const moving = (e.active.data.current as { todo: Todo }).todo;
     const target = e.over?.data.current as DropTarget | undefined;
     if (!target) return;
-    const move = planDrop(moving, target, columnOf(target.date));
-    if (move) void api.moveTodo(moving.id, move);
+    const drop = async () => {
+      const move = planDrop(moving, target, columnOf(target.date));
+      if (!move) return;
+      const { rekey, ...to } = move;
+      // Tied neighbours get their new keys first, so the moved todo never shows out of place.
+      for (const r of rekey) await api.moveTodo(r.id, { sort_key: r.sort_key });
+      await api.moveTodo(moving.id, to);
+    };
+    drop().then(
+      () => setDropError(null),
+      (err: unknown) => {
+        console.error("drop failed", err);
+        setDropError(`Couldn't move "${moving.title}": ${err instanceof Error ? err.message : String(err)}`);
+      },
+    );
   }
 
   return (
@@ -165,6 +179,11 @@ export function Planner() {
               ?
             </button>
           </nav>
+          {dropError && (
+            <p role="alert" className="error">
+              {dropError}
+            </p>
+          )}
           <div className={`days cols-${days.length}`}>
             {days.map((date) => (
               <DayColumn key={date} date={date} todos={orderDay(columnOf(date))} when={date < now ? "past" : date === now ? "today" : "future"} />

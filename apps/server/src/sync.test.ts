@@ -97,17 +97,17 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
     expect(pulled.todos[0]).not.toHaveProperty("user_id");
   });
 
-  it("applies a retried op only once", async () => {
+  it("applies a retried op only once and answers the retry with the first answer", async () => {
     const { id, op } = newTodo();
     const op_id = randomUUID();
-    await push({ ...op, op_id });
+    const created = await push({ ...op, op_id });
     const rename: OpInput = { op_id: randomUUID(), entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Retry me" } };
     const first = await push(rename);
     const second = await push(rename);
-    expect(first.results[0]!.status).toBe("applied");
-    expect(second.results[0]!.status).toBe("skipped");
+    expect(first.results[0]).toMatchObject({ status: "applied", versions: { from: 1, to: 2 } });
+    expect(second.results[0]).toEqual(first.results[0]);
     expect((await todo(id)).version).toBe(2);
-    expect((await push({ ...op, op_id })).results[0]!.status).toBe("skipped");
+    expect((await push({ ...op, op_id })).results[0]).toEqual(created.results[0]);
   });
 
   it("keeps the existing row when a create reuses its id", async () => {
@@ -399,6 +399,10 @@ describe.skipIf(!DATABASE_URL)("a push with an op the server can't apply", () =>
     // A series titled "Boom" makes Postgres fail inside the op's transaction.
     const onSeriesOp: SeriesHook = async ({ client, series }) => {
       if (series.title === "Boom") await client.query("SELECT 1/0");
+      // Failures that are not the op's fault: a schema bug, a lock timeout, a dropped socket.
+      if (series.title === "Schema bug") await client.query("SELECT no_such_column FROM series");
+      if (series.title === "Lock timeout") throw Object.assign(new Error("lock not available"), { code: "55P03" });
+      if (series.title === "Socket") throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
     };
     app = await buildApp({ pool, onSeriesOp });
   });
@@ -441,10 +445,30 @@ describe.skipIf(!DATABASE_URL)("a push with an op the server can't apply", () =>
     expect(pulled.series.map((s) => s.id)).not.toContain(boom.id);
     expect(pulled.todos.map((t) => t.id)).toEqual(expect.arrayContaining([before.id, after.id]));
 
-    // Its op_id is recorded: a retry is skipped rather than failing again.
+    // Its op_id is recorded: a retry gets the same rejection rather than failing again.
     const retry = await pushRaw([boom]);
-    expect((retry.json() as PushResponse).results[0]).toMatchObject({ status: "skipped" });
+    expect((retry.json() as PushResponse).results[0]).toEqual((res.json() as PushResponse).results[1]);
   });
+
+  it.each(["Schema bug", "Lock timeout", "Socket"])(
+    "fails the whole push, recording nothing, when an op fails for a reason other than its data (%s)",
+    async (title) => {
+      const before = todoCreate({});
+      const op = {
+        op_id: randomUUID(),
+        entity: "series",
+        kind: "create",
+        id: randomUUID(),
+        fields: { title, rule_type: "daily", start_date: "2026-12-02" },
+      };
+      const res = await pushRaw([before, op]);
+      expect(res.statusCode).toBe(500);
+      // Not recorded as processed: a later retry applies it once the fault is gone.
+      const { rowCount } = await pool.query("SELECT 1 FROM processed_ops WHERE op_id = $1", [op.op_id]);
+      expect(rowCount).toBe(0);
+      expect((await pullAll()).series.map((s) => s.id)).not.toContain(op.id);
+    },
+  );
 
   it("rejects an op that fails validation on its own (e.g. queued by an older client)", async () => {
     const before = todoCreate({});
@@ -458,7 +482,7 @@ describe.skipIf(!DATABASE_URL)("a push with an op the server can't apply", () =>
       [after.op_id, "applied"],
     ]);
     const retry = await pushRaw([tooBig]);
-    expect((retry.json() as PushResponse).results[0]).toMatchObject({ status: "skipped" });
+    expect((retry.json() as PushResponse).results[0]).toEqual((res.json() as PushResponse).results[1]);
   });
 
   it("still refuses a malformed request as a whole", async () => {

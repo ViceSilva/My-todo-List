@@ -47,13 +47,13 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 | `categories` | name, color | Deleting one sets `category_id` to null on its todos and series |
 | `series` | title, description, start_time, duration_min, category_id, overdue_behavior (default `stay`), rule_type, weekdays[], monthly_ordinal (1–4 or −1 for last), anchor_week, start_date, generated_until | `rule_type` is one of: daily, workdays, weekdays, biweekly, monthly. `anchor_week` is the Monday of the first instance's week |
 | `todos` | title, description, start_time, duration_min, category_id, overdue_behavior, date (null = backlog), sort_key, done, series_id, series_date, overridden_fields[], deleted_by | One table for one-off todos and series instances |
-| `processed_ops` | op_id, applied_at | Makes retried pushes safe to apply twice. A one-row `job_runs` table (job name, last_run_date) sits beside it, so the nightly job can catch up after downtime |
+| `processed_ops` | op_id, applied_at, result | Makes retried pushes safe to apply twice: a retried op gets its first answer (status, versions, reason) again, verbatim. A one-row `job_runs` table (job name, last_run_date) sits beside it, so the nightly job can catch up after downtime |
 
 **Notes on `todos`:**
 
 - **Instances:** `title` is never null. A series instance stores a copy of the series title, and renaming the series rewrites it on every instance, past and future. `series_id` is nullable, since one-off todos have no series.
 - **No duplicates:** a unique index on (`series_id`, `series_date`) means an instance can only ever be created once. A user-deleted instance keeps its tombstone (`deleted_by = user`), which blocks regeneration.
-- **Ordering:** `sort_key` is a fractional index (a string that sorts between its neighbours). Dragging a todo rewrites only that todo's row, which keeps conflicts rare.
+- **Ordering:** `sort_key` is a fractional index (a string that sorts between its neighbours). Two todos can end up with equal keys (two offline devices each add to the end of a day), so the manual order is `(sort_key, id)` everywhere. Dragging a todo rewrites only that todo's row, which keeps conflicts rare; only a drop between two todos with the same key, where the id tiebreak can't place it, also re-keys that tied run.
 - **Done state:** `field_versions.done` records the version at which the done state last changed. The conflict check uses it like any other field, with the done-wins rule on top.
 - **`overridden_fields`** lists the fields the user has changed on an instance (date, start_time, duration, category, description, overdue_behavior, plus `done` and `sort_key`). Series edits skip the fields they would copy; `done` and `sort_key` are never copied from the series, so they are recorded only to mark the instance as touched, which keeps it through a rule change.
 

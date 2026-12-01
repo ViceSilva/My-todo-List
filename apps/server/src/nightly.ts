@@ -65,7 +65,7 @@ async function rollover(client: pg.PoolClient, today: LocalDate): Promise<void> 
   const { rows } = await client.query<RolloverRow>(
     `SELECT id, user_id, version, field_versions FROM todos
       WHERE date < $1 AND NOT done AND deleted_at IS NULL AND overdue_behavior = 'move_forward'
-      ORDER BY user_id, date, sort_key FOR UPDATE`,
+      ORDER BY user_id, date, sort_key, id FOR UPDATE`,
     [today],
   );
   const byUser = new Map<string, RolloverRow[]>();

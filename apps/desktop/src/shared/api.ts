@@ -24,9 +24,9 @@ export interface DesktopApi {
   signIn(input: SignInInput): Promise<SignInResult>;
   signOut(): Promise<void>;
 
-  /** Live todos dated `from`..`to` inclusive (`YYYY-MM-DD`), by date then sort_key. */
+  /** Live todos dated `from`..`to` inclusive (`YYYY-MM-DD`), by date, sort_key, then id. */
   todosBetween(from: string, to: string, categoryId?: string): Promise<Todo[]>;
-  /** Live undated todos by sort_key. */
+  /** Live undated todos by sort_key then id. */
   backlog(categoryId?: string): Promise<Todo[]>;
   categories(): Promise<Category[]>;
   series(): Promise<Series[]>;

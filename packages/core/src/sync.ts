@@ -104,7 +104,8 @@ export type PushRequest = z.infer<typeof PushRequest>;
 export const PushEnvelope = z.object({ ops: z.array(z.looseObject({ op_id: z.uuid() })).max(PUSH_MAX_OPS) });
 
 /**
- * Outcome of one op: `applied` (something changed), `skipped` (op_id already processed),
+ * Outcome of one op: `applied` (something changed), `skipped` (op_id already processed but its
+ * first answer isn't known; a retried op normally gets its first answer again, verbatim),
  * `dropped` (no effect: row deleted, id already exists, or every field lost its conflict),
  * `rejected` (not allowed, e.g. renaming a series instance, or invalid / unstorable). Every
  * outcome is final: the client removes the op from its outbox and the next pull shows the

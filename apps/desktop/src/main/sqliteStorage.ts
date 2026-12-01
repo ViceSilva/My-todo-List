@@ -98,18 +98,18 @@ export class SqliteStorage implements Storage {
     });
   }
 
-  /** Live todos dated `from`..`to` (inclusive), by date then sort_key. */
+  /** Live todos dated `from`..`to` (inclusive), by date, sort_key, then id (the manual order, `compareKeyed`). */
   todosBetween(from: string, to: string, categoryId?: string): Promise<Todo[]> {
     return this.read<Todo>(
-      `SELECT data FROM todos WHERE live AND date BETWEEN ? AND ? ${categoryId ? "AND category_id = ?" : ""} ORDER BY date, sort_key`,
+      `SELECT data FROM todos WHERE live AND date BETWEEN ? AND ? ${categoryId ? "AND category_id = ?" : ""} ORDER BY date, sort_key, id`,
       [from, to, ...(categoryId ? [categoryId] : [])],
     );
   }
 
-  /** Live backlog todos (no date), by sort_key. */
+  /** Live backlog todos (no date), by sort_key then id. */
   backlog(categoryId?: string): Promise<Todo[]> {
     return this.read<Todo>(
-      `SELECT data FROM todos WHERE live AND date IS NULL ${categoryId ? "AND category_id = ?" : ""} ORDER BY sort_key`,
+      `SELECT data FROM todos WHERE live AND date IS NULL ${categoryId ? "AND category_id = ?" : ""} ORDER BY sort_key, id`,
       categoryId ? [categoryId] : [],
     );
   }

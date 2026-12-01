@@ -82,8 +82,10 @@ describe("planDrop", () => {
   function after(moving: Todo, column: Todo[], target: { date: string | null; before: Todo | null }) {
     const move = planDrop(moving, target, column);
     if (!move) return null;
-    const moved = { ...moving, ...move };
-    const rest = column.filter((t) => t.id !== moving.id);
+    const { rekey, ...to } = move;
+    const moved = { ...moving, ...to };
+    const keys = new Map(rekey.map((r) => [r.id, r.sort_key]));
+    const rest = column.filter((t) => t.id !== moving.id).map((t) => ({ ...t, sort_key: keys.get(t.id) ?? t.sort_key }));
     return titles(target.date === null ? orderBacklog([...rest, moved]) : orderDay([...rest, moved]));
   }
 
@@ -132,5 +134,36 @@ describe("planDrop", () => {
     expect(planDrop(b, { date: null, before: q }, [p, q])).toMatchObject({ date: null });
     expect(after(b, [p, q], { date: null, before: q })).toEqual(["P", "B", "Q"]);
     expect(after(p, [p, q], { date: null, before: null })).toEqual(["Q", "P"]);
+  });
+
+  // Equal keys happen: two offline devices each add a todo to an empty day, or a series
+  // instance lands at the end of a day where a todo was just added.
+  describe("when todos share a sort key", () => {
+    const tied = () => {
+      const a = todo({ title: "A", sort_key: "a1" });
+      const b = todo({ title: "B", sort_key: "a1" });
+      const c = todo({ title: "C", sort_key: "a1" });
+      return { a, b, c, column: [c, a, b] };
+    };
+
+    it("orders them by id, the same way every time", () => {
+      const { column } = tied();
+      expect(titles(orderDay(column))).toEqual(["A", "B", "C"]);
+      expect(titles(orderBacklog(column.map((t) => ({ ...t, date: null }))))).toEqual(["A", "B", "C"]);
+    });
+
+    it("drops a todo exactly where it was dropped, re-keying the tied todos when needed", () => {
+      const { a, b, c, column } = tied();
+      expect(after(c, column, { date: "2026-12-01", before: b })).toEqual(["A", "C", "B"]);
+      expect(after(a, column, { date: "2026-12-01", before: c })).toEqual(["B", "A", "C"]);
+      expect(after(a, column, { date: "2026-12-01", before: null })).toEqual(["B", "C", "A"]);
+      const x = todo({ title: "X", date: "2026-12-02", sort_key: "a1" });
+      expect(after(x, column, { date: "2026-12-01", before: b })).toEqual(["A", "X", "B", "C"]);
+    });
+
+    it("re-keys nothing else when the keys around the drop differ", () => {
+      const { a, column } = tied();
+      expect(planDrop(a, { date: "2026-12-01", before: null }, column)!.rekey).toEqual([]);
+    });
   });
 });

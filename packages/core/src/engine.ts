@@ -74,7 +74,11 @@ export class SyncEngine {
   private readonly now: () => Date;
   private readonly listeners = new Set<(e: ChangeEvent) => void>();
   private readonly rejectListeners = new Set<(e: RejectedOp) => void>();
-  /** Ops sent in the push now in flight: never merged into. */
+  /**
+   * Ops sent but not answered yet: in flight, or sent in a push whose answer never arrived
+   * (the server may have applied them). Never merged into, and pushed again before anything
+   * else; the server answers a replay with the op's original result.
+   */
   private inFlight = new Set<string>();
   /** Per row (`entity:id`) pushed but not yet pulled: the versions our own applied ops made. */
   private ownVersions = new Map<string, Set<number>>();
@@ -316,7 +320,13 @@ export class SyncEngine {
   /** Pushes the outbox in order, in chunks of at most `PUSH_MAX_OPS`. */
   private async pushOutbox(): Promise<void> {
     // Ops queued after this starts wait for the next round, after the pull has rebased them.
-    const queued = new Set((await this.storage.transaction((tx) => tx.outbox())).map((o) => o.op_id));
+    const outbox = await this.storage.transaction((tx) => tx.outbox());
+    // An unanswered push goes again alone first: ops queued behind it were based on versions from
+    // before it, so they wait for the pull that rebases them over its (replayed) results.
+    const unanswered = outbox.filter((o) => this.inFlight.has(o.op_id));
+    this.inFlight = new Set(unanswered.map((o) => o.op_id));
+    if (unanswered.length > 0 && unanswered.length < outbox.length) this.again = this.againPush = true;
+    const queued = new Set((unanswered.length > 0 ? unanswered : outbox).map((o) => o.op_id));
     for (;;) {
       // Re-read each round: unsent ops may have been merged into while a chunk was in flight.
       const outbox = await this.storage.transaction((tx) => tx.outbox());
@@ -330,33 +340,31 @@ export class SyncEngine {
 
   /** Pushes one chunk and removes its ops from the outbox. Returns the ops the server rejected. */
   private async pushChunk(ops: Op[]): Promise<RejectedOp[]> {
-    this.inFlight = new Set(ops.map((o) => o.op_id));
-    try {
-      const res = PushResponse.parse(await this.transport.push(ops));
-      const byId = new Map(ops.map((o) => [o.op_id, o]));
-      const rejected: RejectedOp[] = [];
-      for (const r of res.results) {
-        const op = byId.get(r.op_id);
-        if (!op) continue;
-        if (r.status === "rejected") rejected.push({ op, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
-        if (r.status === "applied" && r.versions) {
-          const key = `${op.entity}:${op.id}`;
-          const own = this.ownVersions.get(key) ?? new Set<number>();
-          for (let v = r.versions.from + 1; v <= r.versions.to; v++) own.add(v);
-          this.ownVersions.set(key, own);
-        }
+    for (const o of ops) this.inFlight.add(o.op_id);
+    const res = PushResponse.parse(await this.transport.push(ops));
+    const byId = new Map(ops.map((o) => [o.op_id, o]));
+    const rejected: RejectedOp[] = [];
+    for (const r of res.results) {
+      const op = byId.get(r.op_id);
+      if (!op) continue;
+      if (r.status === "rejected") rejected.push({ op, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
+      if (r.status === "applied" && r.versions) {
+        const key = `${op.entity}:${op.id}`;
+        const own = this.ownVersions.get(key) ?? new Set<number>();
+        for (let v = r.versions.from + 1; v <= r.versions.to; v++) own.add(v);
+        this.ownVersions.set(key, own);
       }
-      const done = res.results.filter((r) => byId.has(r.op_id)).map((r) => r.op_id);
-      if (done.length === 0) throw new Error("push answered none of the ops sent");
-      await this.storage.transaction(async (tx) => {
-        // Every status is final: the next pull shows the server's truth.
-        await tx.removeOps(done);
-        for (const { op } of rejected) await this.revert(tx, op);
-      });
-      return rejected;
-    } finally {
-      this.inFlight = new Set();
     }
+    const done = res.results.filter((r) => byId.has(r.op_id)).map((r) => r.op_id);
+    if (done.length === 0) throw new Error("push answered none of the ops sent");
+    await this.storage.transaction(async (tx) => {
+      // Every status is final: the next pull shows the server's truth.
+      await tx.removeOps(done);
+      for (const { op } of rejected) await this.revert(tx, op);
+    });
+    // Answered ops leave the outbox; any op left unanswered is sent again next time.
+    for (const id of done) this.inFlight.delete(id);
+    return rejected;
   }
 
   /**

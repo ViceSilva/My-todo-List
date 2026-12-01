@@ -35,6 +35,7 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     let online = true;
     const guard = <T>(f: () => Promise<T>) => (online ? f() : Promise.reject(new Error("offline")));
     let holds: { pushed: () => void; gate: Promise<void> }[] = [];
+    let loseResponses = 0;
     const transport: Transport = {
       push: async (ops) => {
         const hold = holds.shift();
@@ -42,7 +43,12 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
           hold.pushed();
           await hold.gate;
         }
-        return guard(() => http.push(ops));
+        const res = await guard(() => http.push(ops));
+        if (loseResponses > 0) {
+          loseResponses--;
+          throw new Error("connection reset"); // the server applied the push; its answer never arrived
+        }
+        return res;
       },
       pull: (s) => guard(() => http.pull(s)),
     };
@@ -58,6 +64,9 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
         holds.push({ pushed, gate: new Promise<void>((r) => (release = r)) });
         return { pushed: started, release };
       },
+      /** The next push reaches the server, but its response is lost. */
+      loseNextResponse: () => loseResponses++,
+      storage,
       todo: (id: string) => storage.transaction((tx) => tx.getRow("todos", id)),
       outbox: () => storage.transaction((tx) => tx.outbox()),
     };
@@ -167,6 +176,64 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     await laptop.engine.sync();
     await desktop.engine.sync();
     expect(await desktop.todo(id)).toMatchObject({ description: "still syncs", duration_min: null });
+  });
+
+  it("a retry after a lost response keeps the edits made while the lost push was in flight", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    await laptop.engine.sync();
+    await laptop.engine.editTodo(id, { title: "Renamed once" });
+    const renamePush = laptop.holdNextPush();
+    laptop.loseNextResponse();
+    const lost = laptop.engine.sync();
+    await renamePush.pushed;
+    await laptop.engine.editTodo(id, { title: "Renamed twice" }); // made while the first rename is in flight
+    renamePush.release();
+    await expect(lost).rejects.toThrow();
+    await laptop.engine.editTodo(id, { description: "after the failure" }); // made before the retry
+
+    await laptop.engine.sync();
+    await laptop.engine.sync();
+    expect(await laptop.outbox()).toEqual([]);
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ title: "Renamed twice", description: "after the failure" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("a new todo renamed while its create was in flight keeps the rename after a lost response", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    const createPush = laptop.holdNextPush();
+    laptop.loseNextResponse();
+    const lost = laptop.engine.sync();
+    await createPush.pushed;
+    await laptop.engine.editTodo(id, { title: "Renamed" });
+    createPush.release();
+    await expect(lost).rejects.toThrow();
+
+    await laptop.engine.sync();
+    expect(await laptop.outbox()).toEqual([]);
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ title: "Renamed" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("an op the server rejected is still reverted locally when the rejection got lost", async () => {
+    const id = await laptop.engine.createTodo({ title: "Run", sort_key: "a0" });
+    await laptop.engine.sync();
+    // An op queued by an older client that didn't bound duration_min, already applied locally.
+    await laptop.storage.transaction(async (tx) => {
+      const row = (await tx.getRow("todos", id))!;
+      await tx.putRow("todos", { ...row, duration_min: 3_000_000_000 });
+      await tx.appendOp({ op_id: crypto.randomUUID(), entity: "todo", kind: "update", id, base_version: row.version, fields: { duration_min: 3_000_000_000 } });
+    });
+    const rejected: unknown[] = [];
+    laptop.engine.onRejected((e) => rejected.push(e));
+    laptop.loseNextResponse();
+    await expect(laptop.engine.sync()).rejects.toThrow();
+
+    await laptop.engine.sync();
+    expect(rejected).toHaveLength(1);
+    expect(await laptop.outbox()).toEqual([]);
+    expect(await laptop.todo(id)).toMatchObject({ duration_min: null });
   });
 
   it("a WebSocket notice makes the other device pull within moments", async () => {

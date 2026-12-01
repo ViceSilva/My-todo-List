@@ -102,14 +102,21 @@ export interface ApplyHooks {
   onSeriesOp?: SeriesHook;
 }
 
-/** SQLSTATE classes that mean "try again later" (connection, deadlock, resources), not a bad op. */
-const TRANSIENT_SQLSTATE = new Set(["08", "40", "53", "57", "58"]);
+/**
+ * SQLSTATE classes caused by the op's own data: 22 data_exception (out of range, bad format)
+ * and 23 integrity_constraint_violation. Retrying such an op can never succeed.
+ */
+const OP_FAULT_SQLSTATE = new Set(["22", "23"]);
 
-/** A Postgres error caused by the op itself (bad data, constraint), so retrying can't help. */
+/**
+ * The SQLSTATE if a Postgres error is the op's own fault. Anything else (connection, lock,
+ * schema or server bugs, Node errors like EPIPE) fails the push so the client retries later,
+ * rather than permanently rejecting and undoing the user's edit.
+ */
 function opCannotApply(err: unknown): string | null {
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code)) return null;
-  return TRANSIENT_SQLSTATE.has(code.slice(0, 2)) ? null : code;
+  return OP_FAULT_SQLSTATE.has(code.slice(0, 2)) ? code : null;
 }
 
 /**
@@ -139,11 +146,32 @@ export async function pushOp(
 }
 
 async function reject(pool: pg.Pool, userId: string, opId: string, reason: string): Promise<OpResult> {
-  const { rowCount } = await pool.query(
-    "INSERT INTO processed_ops (op_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+  return (await recordOp(pool, userId, { op_id: opId, status: "rejected", reason })) ?? previousResult(pool, userId, opId);
+}
+
+/**
+ * Records an op as processed with its answer. Returns the answer, or null if the op_id was
+ * already processed (then the caller answers with `previousResult`).
+ */
+async function recordOp(db: pg.Pool | pg.PoolClient, userId: string, result: OpResult): Promise<OpResult | null> {
+  const { rowCount } = await db.query(
+    "INSERT INTO processed_ops (op_id, user_id, result) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+    [result.op_id, userId, JSON.stringify(result)],
+  );
+  return rowCount ? result : null;
+}
+
+/**
+ * The answer an already processed op got the first time, so a retry (lost response, push
+ * failing partway) gets exactly the same answer and the client handles it the same way.
+ */
+async function previousResult(db: pg.Pool | pg.PoolClient, userId: string, opId: string): Promise<OpResult> {
+  const { rows } = await db.query<{ result: OpResult | null }>(
+    "SELECT result FROM processed_ops WHERE op_id = $1 AND user_id = $2",
     [opId, userId],
   );
-  return rowCount ? { op_id: opId, status: "rejected", reason } : { op_id: opId, status: "skipped" };
+  // No stored answer: processed before answers were kept, or by another user (whose answer isn't ours).
+  return rows[0]?.result ?? { op_id: opId, status: "skipped" };
 }
 
 /** Applies one pushed op under the conflict rules. Call inside `withSyncTx`. */
@@ -153,21 +181,22 @@ export async function applyOp(
   op: Op,
   hooks: ApplyHooks = {},
 ): Promise<OpResult> {
-  const { rowCount: fresh } = await client.query(
-    "INSERT INTO processed_ops (op_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    [op.op_id, userId],
-  );
-  if (!fresh) return { op_id: op.op_id, status: "skipped" };
+  const { rowCount: seen } = await client.query("SELECT 1 FROM processed_ops WHERE op_id = $1", [op.op_id]);
+  if (seen) return previousResult(client, userId, op.op_id);
 
   const { result, before, changed } = await applyRules(client, userId, op);
   if (op.entity === "series" && changed.length > 0 && hooks.onSeriesOp) {
     const series = (await lockRow(client, "series", userId, op.id)) as unknown as SeriesRow;
     await hooks.onSeriesOp({ client, userId, op, before: before as unknown as SeriesRow | null, series, changed });
   }
-  if (result.status !== "applied") return { op_id: op.op_id, ...result };
-  // Read after the hook, which may bump the row again within this transaction.
-  const after = await lockRow(client, TABLE[op.entity], userId, op.id);
-  return { op_id: op.op_id, ...result, versions: { from: before?.version ?? 0, to: after!.version } };
+  let answer: OpResult = { op_id: op.op_id, ...result };
+  if (result.status === "applied") {
+    // Read after the hook, which may bump the row again within this transaction.
+    const after = await lockRow(client, TABLE[op.entity], userId, op.id);
+    answer = { ...answer, versions: { from: before?.version ?? 0, to: after!.version } };
+  }
+  // Every sync write holds the advisory lock, so nothing else recorded this op_id meanwhile.
+  return (await recordOp(client, userId, answer)) ?? previousResult(client, userId, op.op_id);
 }
 
 interface Outcome {
