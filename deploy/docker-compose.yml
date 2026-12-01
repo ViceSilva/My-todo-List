@@ -1,0 +1,83 @@
+# Production stack: one server instance (the in-process scheduler relies on that).
+# Usage, from deploy/: cp .env.example .env, edit it, then `docker compose up -d --build`.
+# Create the account: docker compose exec server node apps/server/src/cli/createUser.ts you@example.com
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: todo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: todo
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U todo"]
+      interval: 5s
+      retries: 10
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/server.Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://todo:${POSTGRES_PASSWORD}@postgres:5432/todo
+      HOST: 0.0.0.0
+      PORT: "3000"
+      TRUST_PROXY: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - server
+
+  # Nightly pg_dump into deploy/backups/ (02:30 America/Santiago), keeping 14 days.
+  # Sync deploy/backups/ to off-site storage from the host.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: todo
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: todo
+      TZ: America/Santiago
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache tzdata >/dev/null
+        cat > /usr/local/bin/backup <<'EOF'
+        #!/bin/sh
+        set -e
+        f=/backups/todo-$$(date +%F).dump
+        pg_dump -Fc -f "$$f.tmp" && mv "$$f.tmp" "$$f"
+        find /backups -name 'todo-*.dump' -mtime +14 -delete
+        EOF
+        chmod +x /usr/local/bin/backup
+        echo '30 2 * * * /usr/local/bin/backup >> /proc/1/fd/1 2>&1' > /etc/crontabs/root
+        exec crond -f -l 8
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

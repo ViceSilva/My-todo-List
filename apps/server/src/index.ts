@@ -1,4 +1,27 @@
-// Placeholder: the Fastify + Postgres server is built in a later ticket.
-import { today } from "@todo/core";
+import { buildApp } from "./app.ts";
+import { createPool } from "./db.ts";
+import { migrate } from "./migrate.ts";
 
-console.log(`@todo/server placeholder; today in Chile is ${today(new Date())}`);
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  console.error("DATABASE_URL is not set (see apps/server/.env.example).");
+  process.exit(1);
+}
+
+const pool = createPool(databaseUrl);
+await migrate(pool);
+
+const app = await buildApp({
+  pool,
+  logger: true,
+  trustProxy: process.env.TRUST_PROXY === "true",
+});
+await app.listen({ host: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000) });
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, async () => {
+    await app.close();
+    await pool.end();
+    process.exit(0);
+  });
+}

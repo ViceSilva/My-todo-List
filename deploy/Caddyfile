@@ -1,0 +1,9 @@
+{$API_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	encode zstd gzip
+	reverse_proxy server:3000
+}
