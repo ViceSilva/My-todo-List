@@ -1,0 +1,19 @@
+{
+  "name": "@todo/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "date-fns-tz": "^3.2.0",
+    "date-fns": "^4.1.0",
+    "fractional-indexing": "^3.2.0",
+    "zod": "^4.1.12"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "todo",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "dev:server": "pnpm --filter @todo/server dev",
+    "dev:desktop": "pnpm --filter @todo/desktop dev"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

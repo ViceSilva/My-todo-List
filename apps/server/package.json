@@ -1,0 +1,13 @@
+{
+  "name": "@todo/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node src/index.ts",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@todo/core": "workspace:*"
+  }
+}
