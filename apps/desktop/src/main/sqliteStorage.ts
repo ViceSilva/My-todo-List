@@ -88,6 +88,11 @@ export class SqliteStorage implements Storage {
       },
       sentOps: async () =>
         (db.prepare("SELECT op_id FROM outbox WHERE sent ORDER BY pos").all() as { op_id: string }[]).map((r) => r.op_id),
+      // Kept in `meta`, so `resetForAccount` (a wipe) clears it and the next push makes a new one.
+      getDeviceId: async () => meta("device_id") ?? null,
+      setDeviceId: async (id) => {
+        db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('device_id', ?)").run(id);
+      },
       getCursor: async () => Number(meta("cursor") ?? 0),
       setCursor: async (seq) => {
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('cursor', ?)").run(String(seq));
@@ -142,7 +147,7 @@ export class SqliteStorage implements Storage {
     return this.serial(async () => (this.db.prepare("SELECT value FROM meta WHERE key = 'account'").get() as { value: string } | undefined)?.value ?? null);
   }
 
-  /** Wipes every synced row, the outbox and the cursor, and records the new owner. */
+  /** Wipes every synced row, the outbox, the cursor and the device id, and records the new owner. */
   resetForAccount(account: string): Promise<void> {
     return this.serial(async () => {
       this.db.transaction(() => {

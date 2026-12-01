@@ -34,15 +34,19 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
 
   const auth = (t = token) => ({ authorization: `Bearer ${t}` });
 
-  async function pushFrom(t: string, ...ops: OpInput[]): Promise<PushResponse> {
-    const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
+  /** Device ids (the writer): this device and the user's other device. */
+  const device = randomUUID();
+  const otherDevice = randomUUID();
+
+  async function pushFrom(t: string, deviceId: string, ...ops: OpInput[]): Promise<PushResponse> {
+    const payload = { device_id: deviceId, ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
     const res = await app.inject({ method: "POST", url: "/sync/push", headers: auth(t), payload });
     expect(res.statusCode, res.body).toBe(200);
     return res.json();
   }
-  const push = (...ops: OpInput[]) => pushFrom(token, ...ops);
+  const push = (...ops: OpInput[]) => pushFrom(token, device, ...ops);
   /** Pushes from the user's other device. */
-  const pushOther = (...ops: OpInput[]) => pushFrom(otherToken, ...ops);
+  const pushOther = (...ops: OpInput[]) => pushFrom(otherToken, otherDevice, ...ops);
 
   async function pull(since: number): Promise<PullResponse> {
     const res = await app.inject({ method: "GET", url: `/sync/pull?since=${since}`, headers: auth() });
@@ -134,10 +138,36 @@ describe.skipIf(!DATABASE_URL)("sync push and pull", () => {
     const after = await todo(id);
     expect(after).toMatchObject({ description: "new", date: null, version: 2 });
     expect(after.seq).toBeGreaterThan(before.seq);
-    // Each changed field records the version and the session (device) that changed it.
-    const mine = { version: 2, by: expect.any(String) };
+    // Each changed field records the version and the device that changed it.
+    const mine = { version: 2, by: device };
     expect(after.field_versions).toMatchObject({ description: mine, date: mine });
-    expect(after.field_versions.date!.by).not.toBe("server");
+  });
+
+  it("refuses a push without a valid device id", async () => {
+    const ops = [newTodo().op].map((op) => ({ op_id: randomUUID(), ...op }));
+    for (const payload of [{ ops }, { device_id: "laptop", ops }]) {
+      const res = await app.inject({ method: "POST", url: "/sync/push", headers: auth(), payload });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
+  it("counts the device's own change as its own after it signs in again with a new session", async () => {
+    const { id, op } = newTodo();
+    await push(op);
+    // Applied under the first session; the device never saw the answer.
+    await push({ entity: "todo", kind: "update", id, base_version: 1, fields: { title: "Before re-login" } });
+    // Signed in again (new session, same device): its queued edit of the same field still lands.
+    const userId = (await pool.query<{ id: string }>("SELECT id FROM users")).rows[0]!.id;
+    const newToken = await createSession(pool, userId, "test");
+    const res = await pushFrom(newToken, device, {
+      entity: "todo",
+      kind: "update",
+      id,
+      base_version: 1,
+      fields: { title: "After re-login" },
+    });
+    expect(res.results[0]!.status).toBe("applied");
+    expect((await todo(id)).title).toBe("After re-login");
   });
 
   it("resolves a stale update field by field: only fields changed since the base version lose", async () => {
@@ -339,8 +369,9 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
     await pool?.end();
   });
 
-  async function pushFrom(t: string, ...ops: OpInput[]): Promise<PushResponse> {
-    const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
+  const device = randomUUID();
+  async function pushFrom(t: string, deviceId: string, ...ops: OpInput[]): Promise<PushResponse> {
+    const payload = { device_id: deviceId, ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
     const res = await app.inject({
       method: "POST",
       url: "/sync/push",
@@ -350,8 +381,8 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
     expect(res.statusCode, res.body).toBe(200);
     return res.json();
   }
-  const push = (...ops: OpInput[]) => pushFrom(token, ...ops);
-  const pushOther = (...ops: OpInput[]) => pushFrom(otherToken, ...ops);
+  const push = (...ops: OpInput[]) => pushFrom(token, device, ...ops);
+  const pushOther = (...ops: OpInput[]) => pushFrom(otherToken, randomUUID(), ...ops);
   async function pull(): Promise<PullResponse> {
     const res = await app.inject({ method: "GET", url: "/sync/pull?since=0", headers: { authorization: `Bearer ${token}` } });
     return res.json();
@@ -421,6 +452,7 @@ describe.skipIf(!DATABASE_URL)("sync of series and instances", () => {
     ]);
     expect(seen[1]!.series).toMatchObject({ id: seriesId, title: "Run", version: 2 });
     expect(seen[1]!.before).toMatchObject({ title: "Gym", version: 1 });
+    expect(seen[2]!.writer).toBe(device); // the hook's changes count as the pushing device's
   });
 });
 
@@ -449,7 +481,7 @@ describe.skipIf(!DATABASE_URL)("a push with an op the server can't apply", () =>
   });
 
   async function pushRaw(ops: object[]) {
-    return app.inject({ method: "POST", url: "/sync/push", headers: { authorization: `Bearer ${token}` }, payload: { ops } });
+    return app.inject({ method: "POST", url: "/sync/push", headers: { authorization: `Bearer ${token}` }, payload: { device_id: randomUUID(), ops } });
   }
   const todoCreate = (fields: object) => ({
     op_id: randomUUID(),

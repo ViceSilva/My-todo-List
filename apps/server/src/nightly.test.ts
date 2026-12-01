@@ -14,7 +14,9 @@ import { DATABASE_URL, freshDb } from "./testDb.ts";
 type OpInput = z.input<typeof Op> extends infer O ? (O extends unknown ? Omit<O, "op_id"> & { op_id?: string } : never) : never;
 
 /** Instant at a Santiago wall-clock time in summer (UTC-3). */
-const summer = (date: string, hhmm: string) => new Date(`${date}T${hhmm}:00-03:00`);
+/** The test device's id, sent with every push. */
+const DEVICE = randomUUID();
+const summer =(date: string, hhmm: string) => new Date(`${date}T${hhmm}:00-03:00`);
 
 describe.skipIf(!DATABASE_URL)("nightly job", () => {
   let pool: pg.Pool;
@@ -40,7 +42,7 @@ describe.skipIf(!DATABASE_URL)("nightly job", () => {
   });
 
   async function push(...ops: OpInput[]): Promise<PushResponse> {
-    const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
+    const payload = { device_id: DEVICE, ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
     const res = await app.inject({
       method: "POST",
       url: "/sync/push",

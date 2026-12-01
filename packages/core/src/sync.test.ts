@@ -82,7 +82,12 @@ describe("Op values Postgres can store", () => {
 });
 
 describe("PushRequest", () => {
-  it("is an ordered list of ops", () => {
-    expect(PushRequest.parse({ ops: [] })).toEqual({ ops: [] });
+  it("is an ordered list of ops from one device", () => {
+    expect(PushRequest.parse({ device_id: id, ops: [] })).toEqual({ device_id: id, ops: [] });
+  });
+
+  it("requires the device id to be a UUID", () => {
+    expect(PushRequest.safeParse({ ops: [] }).success).toBe(false);
+    expect(PushRequest.safeParse({ device_id: "laptop", ops: [] }).success).toBe(false);
   });
 });

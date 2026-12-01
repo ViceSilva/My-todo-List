@@ -17,6 +17,8 @@ import {
 import { writeRow, type SeriesHook, type SeriesRow } from "./sync.ts";
 
 // Series changes: docs/architecture.md > Series changes, ADR 0002.
+// Changes made for a pushed series op are recorded as the pushing device's (`writer`), so its
+// own later edits never lose to them (ADR 0001); only window extension writes `SERVER_WRITER`.
 
 export interface SeriesHookOptions {
   /** Clock for "today" (Chile time); tests pass a fake one. */
@@ -25,14 +27,14 @@ export interface SeriesHookOptions {
 
 /** The series hook for `buildApp({ onSeriesOp })`: generates, propagates and tombstones instances. */
 export function seriesHook({ now = () => new Date() }: SeriesHookOptions = {}): SeriesHook {
-  return async ({ client, userId, op, series, changed }) => {
+  return async ({ client, userId, writer, op, series, changed }) => {
     const today = localToday(now());
     if (op.kind === "create") return extendWindow(client, userId, series, today);
-    if (op.kind === "delete") return deleteInstances(client, userId, series.id, today);
+    if (op.kind === "delete") return deleteInstances(client, userId, writer, series.id, today);
 
     const tomorrow = addDays(today, 1);
-    await propagate(client, userId, series, changed, tomorrow);
-    if (changed.some((f) => RULE_FIELDS.has(f))) await reconcile(client, userId, series, tomorrow, today);
+    await propagate(client, userId, writer, series, changed, tomorrow);
+    if (changed.some((f) => RULE_FIELDS.has(f))) await reconcile(client, userId, writer, series, tomorrow, today);
   };
 }
 
@@ -58,6 +60,7 @@ interface InstanceRow {
 async function propagate(
   client: pg.PoolClient,
   userId: string,
+  writer: string,
   series: SeriesRow,
   changed: string[],
   tomorrow: LocalDate,
@@ -76,7 +79,7 @@ async function propagate(
     if (row.series_date >= tomorrow) {
       for (const f of fields) if (!row.overridden_fields.includes(f)) changes[f] = series[f];
     }
-    if (Object.keys(changes).length > 0) await writeRow(client, "todos", row, changes, SERVER_WRITER);
+    if (Object.keys(changes).length > 0) await writeRow(client, "todos", row, changes, writer);
   }
 }
 
@@ -88,6 +91,7 @@ async function propagate(
 async function reconcile(
   client: pg.PoolClient,
   userId: string,
+  writer: string,
   series: SeriesRow,
   tomorrow: LocalDate,
   today: LocalDate,
@@ -103,7 +107,7 @@ async function reconcile(
   const existing = new Map(rows.map((r) => [r.series_date, r]));
   for (const row of rows) {
     if (row.deleted_at === null && !wanted.has(row.series_date) && row.overridden_fields.length === 0) {
-      await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" }, SERVER_WRITER);
+      await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" }, writer);
     }
   }
 
@@ -120,17 +124,23 @@ async function reconcile(
         sort_key: keyAfter(lastKeys.get(date) ?? null),
         deleted_at: null,
         deleted_by: null,
-      }, SERVER_WRITER);
+      }, writer);
     }
   }
   await insertInstances(client, userId, series, missing);
   if (series.generated_until !== end) {
-    await writeRow(client, "series", series, { generated_until: end }, SERVER_WRITER);
+    await writeRow(client, "series", series, { generated_until: end }, writer);
   }
 }
 
 /** Series delete: tombstones unfinished instances dated today or later or in the backlog. */
-async function deleteInstances(client: pg.PoolClient, userId: string, seriesId: string, today: LocalDate) {
+async function deleteInstances(
+  client: pg.PoolClient,
+  userId: string,
+  writer: string,
+  seriesId: string,
+  today: LocalDate,
+) {
   const { rows } = await client.query<InstanceRow>(
     `SELECT * FROM todos
       WHERE user_id = $1 AND series_id = $2 AND deleted_at IS NULL AND NOT done
@@ -138,7 +148,7 @@ async function deleteInstances(client: pg.PoolClient, userId: string, seriesId: 
       FOR UPDATE`,
     [userId, seriesId, today],
   );
-  for (const row of rows) await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" }, SERVER_WRITER);
+  for (const row of rows) await writeRow(client, "todos", row, { deleted_at: new Date(), deleted_by: "system" }, writer);
 }
 
 /** The fields an instance copies from its series. */

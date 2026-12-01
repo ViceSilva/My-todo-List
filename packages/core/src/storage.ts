@@ -32,6 +32,14 @@ export interface StorageTx {
   /** `op_id`s of the queued ops marked sent. */
   sentOps(): Promise<string[]>;
 
+  /**
+   * This device's id (the writer the server records for its changes, ADR 0001), or null
+   * before the first push. Set once by the engine; kept across sign-ins to the same
+   * account and cleared only when the local data is wiped.
+   */
+  getDeviceId(): Promise<string | null>;
+  setDeviceId(id: string): Promise<void>;
+
   /** Pull cursor: the highest server `seq` this device has pulled (0 at first). */
   getCursor(): Promise<number>;
   setCursor(seq: number): Promise<void>;

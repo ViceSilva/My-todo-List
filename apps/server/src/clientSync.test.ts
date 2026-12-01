@@ -36,19 +36,19 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
   /** A device with its own local store and a switch to cut its network. */
   function device(token: string) {
     const storage = new MemoryStorage();
-    const http = httpTransport({ baseUrl, token });
+    let http = httpTransport({ baseUrl, token });
     let online = true;
     const guard = <T>(f: () => Promise<T>) => (online ? f() : Promise.reject(new Error("offline")));
     let holds: { pushed: () => void; gate: Promise<void> }[] = [];
     let loseResponses = 0;
     const transport: Transport = {
-      push: async (ops) => {
+      push: async (ops, deviceId) => {
         const hold = holds.shift();
         if (hold) {
           hold.pushed();
           await hold.gate;
         }
-        const res = await guard(() => http.push(ops));
+        const res = await guard(() => http.push(ops, deviceId));
         if (loseResponses > 0) {
           loseResponses--;
           throw new Error("connection reset"); // the server applied the push; its answer never arrived
@@ -63,6 +63,11 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
       restart: () => {
         d.engine.stop();
         d.engine = new SyncEngine({ storage, transport });
+      },
+      /** Signs in again to the same account: a new session, the local database (and outbox) kept. */
+      signInAgain: (newToken: string) => {
+        http = httpTransport({ baseUrl, token: newToken });
+        d.restart();
       },
       setOnline: (v: boolean) => (online = v),
       /** Holds the next push before it reaches the server: `pushed` resolves once it is in flight. */
@@ -179,7 +184,7 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     // Simulates an op queued by an older client that didn't bound duration_min.
     const http = httpTransport({ baseUrl, token });
     const op = { op_id: crypto.randomUUID(), entity: "todo", kind: "update", id, base_version: 1, fields: { duration_min: 3_000_000_000 } };
-    const res = await http.push([op as never]);
+    const res = await http.push([op as never], crypto.randomUUID());
     expect(res.results[0]).toMatchObject({ status: "rejected" });
 
     await laptop.engine.editTodo(id, { description: "still syncs" });
@@ -261,6 +266,28 @@ describe.skipIf(!DATABASE_URL)("client sync engine against the server", () => {
     expect(await laptop.outbox()).toEqual([]);
     await desktop.engine.sync();
     expect(await desktop.todo(id)).toMatchObject({ title: "Second" });
+    expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
+  });
+
+  it("an edit queued before signing in again lands although the push before it lost its response", async () => {
+    const id = await laptop.engine.createTodo({ title: "New", sort_key: "a0" });
+    await laptop.engine.sync();
+    await laptop.engine.editTodo(id, { title: "Renamed" });
+    laptop.loseNextResponse(); // applied under the old session; the app never hears back
+    await expect(laptop.engine.sync()).rejects.toThrow();
+    laptop.setOnline(false);
+    await laptop.engine.editTodo(id, { title: "Renamed again" });
+
+    // The session expired; the user signs in again (same account, so local data is kept).
+    const userId = (await pool.query<{ id: string }>("SELECT id FROM users")).rows[0]!.id;
+    laptop.signInAgain(await createSession(pool, userId, "laptop"));
+    laptop.setOnline(true);
+    await laptop.engine.sync();
+    await laptop.engine.sync();
+
+    expect(await laptop.outbox()).toEqual([]);
+    await desktop.engine.sync();
+    expect(await desktop.todo(id)).toMatchObject({ title: "Renamed again" });
     expect(await laptop.todo(id)).toEqual(await desktop.todo(id));
   });
 

@@ -21,6 +21,8 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
   let app: FastifyInstance;
   let token: string;
   let now: Date;
+  /** This device's id, sent with every push. */
+  const device = randomUUID();
 
   beforeAll(async () => {
     pool = await freshDb();
@@ -37,7 +39,7 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
   });
 
   async function push(...ops: OpInput[]): Promise<PushResponse> {
-    const payload = { ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
+    const payload = { device_id: device, ops: ops.map((op) => ({ op_id: randomUUID(), ...op })) };
     const res = await app.inject({
       method: "POST",
       url: "/sync/push",
@@ -153,7 +155,7 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
       expect(rows.every((t) => t.title === "Run")).toBe(true);
       const renamedFirst = rows.find((t) => t.id === first.id)!;
       expect(renamedFirst).toMatchObject({ done: true, version: first.version + 2 });
-      expect(renamedFirst.field_versions.title).toEqual({ version: renamedFirst.version, by: "server" });
+      expect(renamedFirst.field_versions.title).toEqual({ version: renamedFirst.version, by: device });
       expect((await pull(since)).todos).toHaveLength(rows.length);
     });
   });
@@ -174,7 +176,25 @@ describe.skipIf(!DATABASE_URL)("series changes on the server", () => {
       expect(at("2026-12-03")).toMatchObject({ start_time: "09:00", duration_min: 30 });
       expect(at("2026-12-04")).toMatchObject({ date: "2026-12-06", start_time: "18:00", duration_min: 30 });
       expect(at(WINDOW_END)).toMatchObject({ start_time: "18:00" });
-      expect(at("2026-12-02").field_versions.start_time).toEqual({ version: at("2026-12-02").version, by: "server" });
+      // Made on behalf of this device's op, so it counts as this device's change.
+      expect(at("2026-12-02").field_versions.start_time).toEqual({ version: at("2026-12-02").version, by: device });
+    });
+
+    it("keeps an instance edit made offline after editing the series, though its base predates the propagation", async () => {
+      const id = await createSeries({ rule_type: "daily", start_time: "07:00" });
+      const target = (await instances(id)).find((t) => t.series_date === "2026-12-05")!;
+      const { version } = await series(id);
+      // Offline: change the series time, then this one instance's time; both pushed in order.
+      await push(
+        { entity: "series", kind: "update", id, base_version: version, fields: { start_time: "18:00" } },
+        { entity: "todo", kind: "update", id: target.id, base_version: target.version, fields: { start_time: "09:30" } },
+      );
+      const after = await instances(id);
+      expect(after.find((t) => t.series_date === "2026-12-05")).toMatchObject({
+        start_time: "09:30",
+        overridden_fields: ["start_time"],
+      });
+      expect(after.find((t) => t.series_date === "2026-12-06")).toMatchObject({ start_time: "18:00" });
     });
   });
 

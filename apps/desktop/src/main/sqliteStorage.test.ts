@@ -78,6 +78,21 @@ describe("SqliteStorage", () => {
     second.close();
   });
 
+  it("keeps the device id across a restart and clears it only when the local data is wiped", async () => {
+    const file = tempFile();
+    const id = uuid();
+    const first = new SqliteStorage(file);
+    expect(await first.transaction((tx) => tx.getDeviceId())).toBeNull();
+    await first.transaction((tx) => tx.setDeviceId(id));
+    first.close();
+
+    const second = new SqliteStorage(file);
+    expect(await second.transaction((tx) => tx.getDeviceId())).toBe(id);
+    await second.resetForAccount("https://other.example|me@example.com");
+    expect(await second.transaction((tx) => tx.getDeviceId())).toBeNull();
+    second.close();
+  });
+
   it("starts with cursor 0 and an empty outbox", async () => {
     const s = new SqliteStorage(":memory:");
     await s.transaction(async (tx) => {

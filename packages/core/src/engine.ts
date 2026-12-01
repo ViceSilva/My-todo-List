@@ -23,7 +23,8 @@ import {
 
 /** How the engine reaches the server. `httpTransport` is the real one. */
 export interface Transport {
-  push(ops: Op[]): Promise<PushResponse>;
+  /** `deviceId`: this local database's device id, the writer the server records (ADR 0001). */
+  push(ops: Op[], deviceId: string): Promise<PushResponse>;
   pull(since: number): Promise<PullResponse>;
 }
 
@@ -310,6 +311,18 @@ export class SyncEngine {
     return this.running;
   }
 
+  /**
+   * The local database's device id, made on first use. Not the session: a device that signs
+   * in again keeps it, so the server still counts its earlier changes as its own.
+   */
+  private async deviceId(tx: StorageTx): Promise<string> {
+    const existing = await tx.getDeviceId();
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    await tx.setDeviceId(id);
+    return id;
+  }
+
   /** Pushes the outbox in order, in chunks of at most `PUSH_MAX_OPS`. */
   private async pushOutbox(): Promise<void> {
     // Ops queued after this starts wait for the next round. Ops sent before (their answer never
@@ -319,21 +332,21 @@ export class SyncEngine {
     for (;;) {
       // Re-read each round (unsent ops may have been merged into meanwhile) and mark the chunk
       // sent in the same transaction, so nothing folds into it after it was read.
-      const ops = await this.storage.transaction(async (tx) => {
+      const { ops, deviceId } = await this.storage.transaction(async (tx) => {
         const chunk = (await tx.outbox()).filter((o) => queued.has(o.op_id)).slice(0, PUSH_MAX_OPS);
         await tx.markSent(chunk.map((o) => o.op_id));
-        return chunk;
+        return { ops: chunk, deviceId: await this.deviceId(tx) };
       });
       if (ops.length === 0) return;
-      const rejected = await this.pushChunk(ops);
+      const rejected = await this.pushChunk(ops, deviceId);
       for (const e of rejected) for (const l of this.rejectListeners) l(e);
       if (rejected.length > 0) this.emit("local");
     }
   }
 
   /** Pushes one chunk and removes its ops from the outbox. Returns the ops the server rejected. */
-  private async pushChunk(ops: Op[]): Promise<RejectedOp[]> {
-    const res = PushResponse.parse(await this.transport.push(ops));
+  private async pushChunk(ops: Op[], deviceId: string): Promise<RejectedOp[]> {
+    const res = PushResponse.parse(await this.transport.push(ops, deviceId));
     const byId = new Map(ops.map((o) => [o.op_id, o]));
     const rejected: RejectedOp[] = [];
     for (const r of res.results) {

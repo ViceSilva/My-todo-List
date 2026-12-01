@@ -57,7 +57,7 @@ describe.skipIf(!DATABASE_URL)("sync notifications over WebSocket", () => {
     });
 
   const push = (ops: object[]) =>
-    app.inject({ method: "POST", url: "/sync/push", headers: { authorization: `Bearer ${token}` }, payload: { ops } });
+    app.inject({ method: "POST", url: "/sync/push", headers: { authorization: `Bearer ${token}` }, payload: { device_id: randomUUID(), ops } });
 
   it("refuses a connection without a valid session", async () => {
     await expect(connect({})).rejects.toThrow(/401/);

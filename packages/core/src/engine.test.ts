@@ -7,16 +7,19 @@ import type { Todo } from "./schemas.ts";
 /** Records pushes; acks every op as applied. Pull returns whatever the test queued. */
 function fakeServer() {
   const pushes: Op[][] = [];
+  /** The device id sent with each push. */
+  const devices: string[] = [];
   const pulls: number[] = [];
   let next: PullResponse = { seq: 0, categories: [], series: [], todos: [] };
   let offline = false;
   let gate: Promise<void> | null = null;
   let respond: (op: Op) => Partial<OpResult> = () => ({});
   const transport: Transport = {
-    async push(ops): Promise<PushResponse> {
+    async push(ops, deviceId): Promise<PushResponse> {
       if (offline) throw new Error("offline");
       if (ops.length > PUSH_MAX_OPS) throw new Error("400 too many ops");
       pushes.push(ops);
+      devices.push(deviceId);
       if (gate) await gate;
       return { seq: 1, results: ops.map((o) => ({ op_id: o.op_id, status: "applied" as const, ...respond(o) })) };
     },
@@ -31,6 +34,7 @@ function fakeServer() {
   return {
     transport,
     pushes,
+    devices,
     pulls,
     serve: (r: Partial<PullResponse> & { seq: number }) => {
       next = { categories: [], series: [], todos: [], ...r };
@@ -209,6 +213,32 @@ describe("edits made while a push is in flight", () => {
     // The server never counts our own first edit against the second.
     expect(server.pushes[1]).toMatchObject([{ base_version: 3, fields: { description: "second" } }]);
     expect(await outbox()).toEqual([]);
+  });
+});
+
+describe("device id", () => {
+  it("is made once per local database and sent with every push, the same after a restart", async () => {
+    const { server, engine, storage } = await withTodo();
+    await engine.editTodo(TODO_ID, { title: "first" });
+    await engine.sync();
+    const restarted = new SyncEngine({ storage, transport: server.transport });
+    await restarted.editTodo(TODO_ID, { title: "second" });
+    await restarted.sync();
+
+    expect(server.devices.length).toBeGreaterThanOrEqual(2);
+    expect(server.devices[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(server.devices).size).toBe(1);
+    expect(await storage.transaction((tx) => tx.getDeviceId())).toBe(server.devices[0]);
+  });
+
+  it("differs between local databases", async () => {
+    const a = await withTodo();
+    const b = await withTodo();
+    for (const { engine } of [a, b]) {
+      await engine.editTodo(TODO_ID, { title: "x" });
+      await engine.sync();
+    }
+    expect(a.server.devices.at(-1)).not.toBe(b.server.devices.at(-1));
   });
 });
 

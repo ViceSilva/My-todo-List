@@ -94,14 +94,24 @@ export type OpKind = Op["kind"];
 /** Most ops one push may carry; clients push a longer outbox in chunks. */
 export const PUSH_MAX_OPS = 1000;
 
-export const PushRequest = z.object({ ops: z.array(Op).max(PUSH_MAX_OPS) });
+/**
+ * The pushing device's id: generated once per local database and kept across sign-ins, so
+ * the server can tell this device's own earlier changes from other writers' (ADR 0001).
+ * Only identifies the writer; the server still authenticates by session.
+ */
+const DeviceId = z.uuid();
+
+export const PushRequest = z.object({ device_id: DeviceId, ops: z.array(Op).max(PUSH_MAX_OPS) });
 export type PushRequest = z.infer<typeof PushRequest>;
 
 /**
  * What the server checks of a push as a whole. Each op is validated on its own, so one
  * invalid op (say, queued by an older client) is rejected alone instead of failing the push.
  */
-export const PushEnvelope = z.object({ ops: z.array(z.looseObject({ op_id: z.uuid() })).max(PUSH_MAX_OPS) });
+export const PushEnvelope = z.object({
+  device_id: DeviceId,
+  ops: z.array(z.looseObject({ op_id: z.uuid() })).max(PUSH_MAX_OPS),
+});
 
 /**
  * Outcome of one op: `applied` (something changed), `skipped` (op_id already processed but its

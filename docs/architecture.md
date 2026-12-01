@@ -36,7 +36,7 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 
 - `id`: a UUID generated on the client, so todos can be created offline.
 - `version`: incremented on every change, including changes made by server jobs.
-- `field_versions`: a JSON map from each field to `{version, by}`: the `version` at which it last changed (`done` included) and who changed it, the id of the session (device) whose push changed it, or `server` for server jobs (rollover, series propagation, window extension). The conflict check compares it with the client's `base_version` and session, field by field.
+- `field_versions`: a JSON map from each field to `{version, by}`: the `version` at which it last changed (`done` included) and who changed it (the writer): the device id of the device whose push changed it, changes the server made while applying that push (series propagation, reconciliation, instance tombstones) included, or `server` for the server's own jobs (nightly rollover, window extension). The conflict check compares it with the client's `base_version` and device id, field by field. The device id is a UUID generated once per local database, stored with it, kept across sign-ins and reset only when local data is wiped; it is sent with every push and only names the writer (requests are still authenticated by session).
 - `seq`: taken from one global Postgres sequence on every change. This is the pull cursor.
 - `deleted_at`: a tombstone. Rows are never hard-deleted, so deletions can sync.
 
@@ -62,7 +62,7 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 Clients never wait for the server. Every edit is applied locally first, queued, pushed when possible, and corrected by the server's answer.
 
 1. **Local write.** The UI writes the change to the local SQLite database and appends an operation to the local outbox. The operation records `op_id`, entity, id, kind (`create`, `update`, `delete` or `set_done`), `base_version` and the changed fields. The screen updates immediately.
-2. **Push.** When online, the client sends the outbox in order to `POST /sync/push`. The server applies each operation in a transaction using the rules below and records `op_id`, so a retry is harmless. Operations are removed from the outbox once acknowledged.
+2. **Push.** When online, the client sends the outbox in order, with its device id, to `POST /sync/push`. The server applies each operation in a transaction using the rules below and records `op_id`, so a retry is harmless. Operations are removed from the outbox once acknowledged.
 3. **Notify.** After any commit, from a push or a server job, the server broadcasts the latest `seq` over the WebSocket to every connected device.
 4. **Pull.** When a client sees a `seq` above its cursor, it calls `GET /sync/pull?since=<cursor>` and receives every row changed since then, including tombstones. It overwrites its local rows with them, since the server is the truth, then re-applies any still-pending outbox operations on top for display.
 5. **Catch-up.** The client also pushes and then pulls on app start, on reconnect, when the window regains focus, and on a slow periodic timer as a fallback.
@@ -74,7 +74,7 @@ if op_id already processed      -> skip
 create                          -> insert if the id doesn't exist
 delete                          -> set deleted_at (always wins)
 row already deleted             -> drop the op
-stale(f) = fv[f].version > base_version AND fv[f].by != pushing session
+stale(f) = fv[f].version > base_version AND fv[f].by != pushing device
 set_done:
   not stale(done)               -> done = op.done        (no competing done change)
   else                          -> done = row.done OR op.done   (both changed: done wins)
@@ -83,10 +83,10 @@ update, for each field f in the op:
   not stale(f)                  -> apply f; for instances, add f to overridden_fields (sort_key too)
   else                          -> drop f (another device or a server job changed it since; its value wins)
   category_id of a deleted category -> null (uncategorized)
-then: version += 1, seq = next, fv[f] = {version, by: pushing session} for every field that changed
+then: version += 1, seq = next, fv[f] = {version, by: pushing device} for every field that changed
 ```
 
-`fv` is the row's `field_versions`. The same rules apply to `todos`, `series` and `categories`. A stale field loses only to a change by another device or a server job, never to the pushing device's own earlier change: an edit queued while the device's previous op on that row was in flight, or after a lost response or a restart, keeps the `base_version` it was built from and still applies. Server jobs (rollover, series propagation) also bump `version` and write `fv` (`by: server`) for the fields they change, so a stale edit loses only the fields a job touched: an offline description edit survives rollover moving the todo. Updates that try to change the title of a series instance are rejected.
+`fv` is the row's `field_versions`. The same rules apply to `todos`, `series` and `categories`. A stale field loses only to a change by another device or a server job, never to the pushing device's own earlier change: an edit queued while the device's previous op on that row was in flight, or after a lost response, a restart or a re-login, keeps the `base_version` it was built from and still applies. Changes made while applying a device's op count as that device's: an offline series edit followed by an edit of one of its instances keeps the instance edit. The nightly jobs (rollover, window extension) also bump `version` and write `fv` (`by: server`) for the fields they change, so a stale edit loses only the fields a job touched: an offline description edit survives rollover moving the todo. Updates that try to change the title of a series instance are rejected.
 
 On the client, an outbox op is marked `sent` (persisted with the outbox) before it is first pushed. Later edits never fold into a sent op, because the server may already have applied it and answers its replay with the stored result.
 

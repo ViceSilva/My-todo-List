@@ -32,7 +32,8 @@ export function httpTransport(opts: HttpTransportOptions): Transport {
     return res.json();
   };
   return {
-    push: async (ops: Op[]) => PushResponse.parse(await call("/sync/push", { method: "POST", body: JSON.stringify({ ops }) })),
+    push: async (ops: Op[], deviceId: string) =>
+      PushResponse.parse(await call("/sync/push", { method: "POST", body: JSON.stringify({ device_id: deviceId, ops }) })),
     pull: async (since: number) => PullResponse.parse(await call(`/sync/pull?since=${since}`)),
   };
 }

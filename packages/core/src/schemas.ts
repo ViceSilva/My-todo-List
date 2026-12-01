@@ -19,12 +19,13 @@ export const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 export const OverdueBehavior = z.enum(["move_forward", "stay"]);
 export type OverdueBehavior = z.infer<typeof OverdueBehavior>;
 
-/** `FieldVersion.by` for changes made by the server itself (rollover, series propagation, other jobs). */
+/** `FieldVersion.by` for changes the server makes on its own (nightly rollover, window extension). */
 export const SERVER_WRITER = "server";
 
 /**
- * When a field last changed and who changed it: the session id of the device whose push
- * changed it, or `SERVER_WRITER`. A stale edit loses a field only to another writer (ADR 0001).
+ * When a field last changed and who changed it: the device id of the device whose push
+ * changed it (changes made while applying its op, like series propagation, included), or
+ * `SERVER_WRITER`. A stale edit loses a field only to another writer (ADR 0001).
  */
 export const FieldVersion = z.object({ version: z.number().int().nonnegative(), by: z.string().min(1) });
 export type FieldVersion = z.infer<typeof FieldVersion>;

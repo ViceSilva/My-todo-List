@@ -7,13 +7,14 @@ interface State {
   /** op_ids of outbox ops marked sent. */
   sent: string[];
   cursor: number;
+  deviceId: string | null;
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
 
 /** In-memory `Storage` for tests and prototypes. A transaction works on a copy and swaps it in on success. */
 export class MemoryStorage implements Storage {
-  private state: State = { rows: { todos: new Map(), series: new Map(), categories: new Map() }, outbox: [], sent: [], cursor: 0 };
+  private state: State = { rows: { todos: new Map(), series: new Map(), categories: new Map() }, outbox: [], sent: [], cursor: 0, deviceId: null };
   private queue: Promise<unknown> = Promise.resolve();
 
   transaction<T>(fn: (tx: StorageTx) => Promise<T>): Promise<T> {
@@ -40,6 +41,8 @@ export class MemoryStorage implements Storage {
           s.sent = [...new Set([...s.sent, ...ids.filter((id) => queued.has(id))])];
         },
         sentOps: async () => [...s.sent],
+        getDeviceId: async () => s.deviceId,
+        setDeviceId: async (id) => void (s.deviceId = id),
         getCursor: async () => s.cursor,
         setCursor: async (seq) => void (s.cursor = seq),
       };
