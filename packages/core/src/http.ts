@@ -11,11 +11,12 @@ export interface HttpTransportOptions {
 
 /** A non-2xx answer from the server; `status` 401 means the session is gone. */
 export class HttpError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number;
+
+  // No parameter property: Node's type stripping (the server runs .ts directly) rejects them.
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
     this.name = "HttpError";
   }
 }
