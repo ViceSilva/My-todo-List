@@ -5,3 +5,4 @@ dist/
 deploy/backups/*
 !deploy/backups/.gitkeep
 apps/desktop/native/
+.claude/worktrees/
