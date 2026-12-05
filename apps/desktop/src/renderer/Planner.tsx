@@ -147,10 +147,10 @@ export function Planner() {
           <nav className="toolbar" aria-label="Navigation">
             <div className="nav-arrows">
               <button type="button" className="arrow" aria-label={`Previous ${unit}`} onClick={() => setAnchor(stepChunk(view, anchor, -1))}>
-                ‹
+                <Icon d="M10 3.5 5.5 8l4.5 4.5" />
               </button>
               <button type="button" className="arrow" aria-label={`Next ${unit}`} onClick={() => setAnchor(stepChunk(view, anchor, 1))}>
-                ›
+                <Icon d="M6 3.5 10.5 8 6 12.5" />
               </button>
             </div>
             <span className="range">{from === to ? labelOf(from) : `${labelOf(from)} – ${labelOf(to)}`}</span>
@@ -175,7 +175,7 @@ export function Planner() {
                 </option>
               ))}
             </select>
-            <button type="button" className="quiet" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (Ctrl+Shift+?)" onClick={() => setPanel("help")}>
+            <button type="button" className="quiet help-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (Ctrl+Shift+?)" onClick={() => setPanel("help")}>
               ?
             </button>
           </nav>
@@ -225,9 +225,7 @@ function Backlog({ todos }: { todos: Todo[] }) {
     <section ref={setNodeRef} className={`backlog${open ? "" : " collapsed"}${isOver ? " over" : ""}`} aria-label="Backlog">
       <h2>
         <button type="button" className="backlog-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span className="chevron" aria-hidden="true">
-            {open ? "▾" : "▸"}
-          </span>
+          <Icon className="chevron" d="M3.5 6 8 10.5 12.5 6" />
           Backlog <span className="count">{todos.length || ""}</span>
         </button>
       </h2>
@@ -276,9 +274,18 @@ function TodoItem({ todo, date }: { todo: Todo; date: LocalDate | null }) {
         {todo.title}
       </button>
       <button type="button" className="todo-edit" aria-label={`Edit ${todo.title}`} onClick={() => edit(todo)}>
-        ⋯
+        <Icon d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth={2.4} />
       </button>
     </li>
+  );
+}
+
+/** A 16px stroked icon; decorative, so the button around it carries the name. */
+function Icon({ d, className, strokeWidth }: { d: string; className?: string; strokeWidth?: number }) {
+  return (
+    <svg className={className ? `icon ${className}` : "icon"} viewBox="0 0 16 16" strokeWidth={strokeWidth} aria-hidden="true" focusable="false">
+      <path d={d} />
+    </svg>
   );
 }
 
