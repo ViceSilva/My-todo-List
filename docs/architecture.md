@@ -43,7 +43,7 @@ The database has seven tables. Every synced table (categories, series, todos) ca
 | Table | Key columns | Notes |
 | --- | --- | --- |
 | `users` | email, password_hash | One row |
-| `sessions` | token_hash, expires_at, revoked_at | One row per signed-in device |
+| `sessions` | token_hash, kind, expires_at, revoked_at | One row per signed-in device (`kind = 'device'`) or MCP token (`'mcp'`) |
 | `categories` | name, color | Deleting one sets `category_id` to null on its todos and series |
 | `series` | title, description, start_time, duration_min, category_id, overdue_behavior (default `stay`), rule_type, weekdays[], monthly_ordinal (1–4 or −1 for last), anchor_week, start_date, generated_until | `rule_type` is one of: daily, workdays, weekdays, biweekly, monthly. `anchor_week` is the Monday of the first instance's week |
 | `todos` | title, description, start_time, duration_min, category_id, overdue_behavior, date (null = backlog), sort_key, done, series_id, series_date, overridden_fields[], deleted_by | One table for one-off todos and series instances |
@@ -148,6 +148,7 @@ Accounts are created from the desktop sign-in screen (`POST /auth/register`) or 
 - **Sessions:** login returns a random 256-bit session token. Only its hash is stored in `sessions`.
 - **Token delivery:** the desktop app stores the token encrypted with Electron `safeStorage` (Windows DPAPI) and sends it as a bearer header. Android will do the same with its own secure storage.
 - **Session lifetime:** sessions are long-lived so offline devices stay signed in, and they can be revoked per device. Every HTTP and WebSocket request checks the session.
+- **MCP tokens:** created, re-dated and deleted from the desktop app (`/auth/tokens`). They are `sessions` rows with `kind = 'mcp'`: a name, a fixed expiry (end of a chosen Chile day, at most 365 days out) that use never slides, and no right to manage sessions or tokens, so a leaked one can't extend itself or mint another.
 - **Login protection:** login is rate-limited, and failures get a generic error.
 
 **Hardening:**

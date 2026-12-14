@@ -11,6 +11,19 @@ export type SignInInput = { email: string; password: string };
 export type SignInResult = { ok: true } | { ok: false; error: string };
 export type CreateAccountInput = { email: string; password: string; signupCode: string };
 
+/** An MCP token as the server lists it; the secret is only returned once, when it is created. */
+export interface McpToken {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string;
+  /** Last valid day, `YYYY-MM-DD` (Chile time). */
+  expires_on: string;
+  expired: boolean;
+}
+export type NewMcpToken = McpToken & { token: string };
+export type TokenResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
 /**
  * Pushed from main to the UI: query again on `changed`; show sign-in on `signed-out`; tell the
  * user on `sync-rejected` (the server refused a change, which has been undone locally).
@@ -45,6 +58,12 @@ export interface DesktopApi {
   createSeries(fields: Arg<"createSeries">): Promise<string>;
   editSeries(id: string, fields: Arg<"editSeries", 1>): Promise<void>;
   deleteSeries(id: string): Promise<void>;
+  /** MCP tokens of this account (talks to the server; they are not kept offline). */
+  listTokens(): Promise<TokenResult<McpToken[]>>;
+  /** Creates a token valid through `expiresOn` (`YYYY-MM-DD`); the returned secret is shown only now. */
+  createToken(input: { name: string; expiresOn: string }): Promise<TokenResult<NewMcpToken>>;
+  setTokenExpiry(id: string, expiresOn: string): Promise<TokenResult<McpToken>>;
+  deleteToken(id: string): Promise<TokenResult<null>>;
   /** Push and pull now (rejects when offline). */
   sync(): Promise<void>;
 
@@ -74,6 +93,10 @@ export const API_METHODS = [
   "createSeries",
   "editSeries",
   "deleteSeries",
+  "listTokens",
+  "createToken",
+  "setTokenExpiry",
+  "deleteToken",
   "sync",
   "loadSettings",
   "saveSettings",

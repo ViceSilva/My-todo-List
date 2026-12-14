@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { HttpError, LocalDateSchema, SyncEngine, httpTransport, type Op, type SocketLike } from "@todo/core";
-import type { DesktopApi, DesktopEvent, SessionInfo, SignInResult } from "../shared/api.ts";
+import type { DesktopApi, DesktopEvent, McpToken, NewMcpToken, SessionInfo, SignInResult, TokenResult } from "../shared/api.ts";
 import { parseSettings, readSettings } from "../shared/settings.ts";
 import type { SqliteStorage } from "./sqliteStorage.ts";
 
@@ -129,6 +129,33 @@ export function createDesktop(deps: DesktopDeps) {
     startEngine(s);
   }
 
+  /** Calls a signed-in server route with this device's token. A 401 signs out, as sync does. */
+  async function tokenRequest<T>(method: string, path: string, body?: object): Promise<TokenResult<T>> {
+    const s = session;
+    if (!s) return { ok: false, error: "Not signed in." };
+    let res: Response;
+    try {
+      res = await doFetch(new URL(path, s.serverUrl), {
+        method,
+        headers: { authorization: `Bearer ${s.token}`, ...(body ? { "content-type": "application/json" } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch {
+      return { ok: false, error: "Can't reach the server." };
+    }
+    if (res.status === 401) {
+      forgetSession();
+      deps.emit({ kind: "signed-out" });
+      return { ok: false, error: "Your session ended. Sign in again." };
+    }
+    if (res.status === 404) return { ok: false, error: "That token no longer exists." };
+    if (!res.ok) {
+      const message = ((await res.json().catch(() => null)) as { message?: string } | null)?.message;
+      return { ok: false, error: message ?? `The server answered ${res.status}.` };
+    }
+    return { ok: true, value: (res.status === 204 ? null : await res.json()) as T };
+  }
+
   const api: DesktopApi = {
     async session(): Promise<SessionInfo> {
       return session ? { signedIn: true, serverUrl: session.serverUrl, email: session.email } : { signedIn: false };
@@ -185,6 +212,10 @@ export function createDesktop(deps: DesktopDeps) {
     createSeries: async (fields) => requireEngine().createSeries(fields),
     editSeries: async (id, fields) => requireEngine().editSeries(id, fields),
     deleteSeries: async (id) => requireEngine().deleteSeries(id),
+    listTokens: () => tokenRequest<McpToken[]>("GET", "/auth/tokens"),
+    createToken: ({ name, expiresOn }) => tokenRequest<NewMcpToken>("POST", "/auth/tokens", { name, expires_on: expiresOn }),
+    setTokenExpiry: (id, expiresOn) => tokenRequest<McpToken>("PATCH", `/auth/tokens/${encodeURIComponent(id)}`, { expires_on: expiresOn }),
+    deleteToken: (id) => tokenRequest<null>("DELETE", `/auth/tokens/${encodeURIComponent(id)}`),
     async sync() {
       try {
         await requireEngine().sync();

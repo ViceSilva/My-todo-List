@@ -63,7 +63,13 @@ use the same `DATABASE_URL` (they run the real server), which is why `pnpm test`
 and series; create, edit, move, tick off and delete todos; create, edit and delete categories and repeating series.
 It signs in as its own device, so it shows in the session list and can be revoked on its own.
 
-1. Get a session token (prompts for your password; the token is printed on stdout):
+1. Create a token in the desktop app: **MCP tokens** in the top bar, give it a name and an expiry date, then
+   **Create token**. The secret is shown once, with a button that copies the whole `claude mcp add` command.
+   There you can also see when each token was last used, change its expiry date (an expired token works again once
+   you move its date) and delete it. Tokens last at most a year from today; using one does not extend it.
+
+   Without the app, the command line still works (prompts for your password; the token is printed on stdout).
+   It signs in as a regular device session, which slides its expiry on every use:
 
    ```sh
    pnpm --filter @todo/mcp login https://api.example.com you@example.com
@@ -78,8 +84,9 @@ It signs in as its own device, so it shows in the session list and can be revoke
    For Claude Desktop, add the same command, args and env under `mcpServers.todo` in `claude_desktop_config.json`.
 
 Then ask Claude things like "add 'call the bank' to Friday" or "move everything left from today to tomorrow".
-Dates follow the app's time zone (America/Santiago). If the token leaks, revoke that session with
-`GET /auth/sessions` and `DELETE /auth/sessions/:id`.
+Dates follow the app's time zone (America/Santiago). If a token leaks, delete it under **MCP tokens**
+(or `GET /auth/tokens` and `DELETE /auth/tokens/:id`; a command-line login is listed under `/auth/sessions`).
+MCP tokens can't manage sessions or tokens themselves, so a leaked one can't mint a replacement.
 
 ## Deploy
 

@@ -4,6 +4,7 @@ import type { Bridge, SessionInfo } from "../shared/api.ts";
 import { ApiContext, useApi } from "./hooks.ts";
 import type { Settings, Theme } from "../shared/settings.ts";
 import { Planner } from "./Planner.tsx";
+import { TokenManager } from "./TokenManager.tsx";
 import { SettingsContext, useSettings } from "./settings.ts";
 
 // Session gate: sign-in screen or the signed-in shell with the planner.
@@ -65,7 +66,7 @@ export function App({ api }: { api: Bridge }) {
           </div>
         )}
         {session === null || store === null ? null : session.signedIn ? (
-          <Shell email={session.email} onSignOut={() => void api.signOut().then(() => api.session().then(setSession))} />
+          <Shell email={session.email} serverUrl={session.serverUrl} onSignOut={() => void api.signOut().then(() => api.session().then(setSession))} />
         ) : (
           <SignIn onSignedIn={() => void api.session().then(setSession)} />
         )}
@@ -165,17 +166,23 @@ function ThemePicker() {
 }
 
 /** Signed-in shell: account bar and the planner. */
-function Shell({ email, onSignOut }: { email: string; onSignOut: () => void }) {
+function Shell({ email, serverUrl, onSignOut }: { email: string; serverUrl: string; onSignOut: () => void }) {
+  const [tokens, setTokens] = useState(false);
+  const closeTokens = useCallback(() => setTokens(false), []);
   return (
     <div className="shell">
       <header className="topbar">
         <span className="account">{email}</span>
         <ThemePicker />
+        <button type="button" className="quiet" onClick={() => setTokens(true)}>
+          MCP tokens
+        </button>
         <button type="button" className="quiet" onClick={onSignOut}>
           Sign out
         </button>
       </header>
       <Planner />
+      {tokens && <TokenManager serverUrl={serverUrl} onClose={closeTokens} />}
     </div>
   );
 }

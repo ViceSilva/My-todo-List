@@ -28,6 +28,7 @@ function fakeBridge(opts: { session?: SessionInfo; signIn?: (i: SignInInput) => 
     backlog: vi.fn(async () => []),
     categories: vi.fn(async () => []),
     series: vi.fn(async () => []),
+    listTokens: vi.fn(async () => ({ ok: true as const, value: [] })),
     loadSettings: vi.fn(async () => DEFAULT_SETTINGS),
     saveSettings: vi.fn(async () => {}),
     onEvent: (l: (e: DesktopEvent) => void) => {
@@ -133,5 +134,17 @@ describe("App", () => {
 
     await act(async () => fire({ kind: "changed", source: "pull" }));
     await vi.waitFor(() => expect(bridge.todosBetween).toHaveBeenCalledTimes(2));
+  });
+
+  it("opens the MCP tokens dialog from the top bar", async () => {
+    const { bridge } = fakeBridge({ session: { signedIn: true, serverUrl: "https://todo.example.com", email: "me@example.com" } });
+    render(<App api={bridge} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "MCP tokens" }));
+    await screen.findByRole("dialog", { name: "MCP tokens" });
+    expect(bridge.listTokens).toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "MCP tokens" })).toBeNull();
   });
 });

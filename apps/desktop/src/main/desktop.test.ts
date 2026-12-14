@@ -13,6 +13,8 @@ import { SqliteStorage } from "./sqliteStorage.ts";
 const SERVER = "https://api.example.test";
 const TOKEN = "t0ken-abc";
 
+const tokenRow = { id: "tok-1", name: "Claude", created_at: "2026-12-01T10:00:00Z", last_used_at: "2026-12-01T10:00:00Z", expires_on: "2027-01-01", expired: false };
+
 function fakeServer(opts: { password?: string } = {}) {
   const calls: { method: string; url: string; auth: string | null; body: unknown }[] = [];
   const pushed: Op[] = [];
@@ -45,6 +47,16 @@ function fakeServer(opts: { password?: string } = {}) {
       const r = pull;
       pull = { ...r, categories: [], series: [], todos: [] };
       return json(200, r);
+    }
+    if (url.pathname === "/auth/tokens" && method === "GET") return json(200, [tokenRow]);
+    if (url.pathname === "/auth/tokens" && method === "POST") {
+      return body.expires_on === "1999-01-01"
+        ? json(400, { error: "invalid_expiry", message: "The expiry date must be from today to 365 days ahead." })
+        : json(201, { ...tokenRow, name: body.name, expires_on: body.expires_on, token: "new-secret" });
+    }
+    if (url.pathname.startsWith("/auth/tokens/")) {
+      if (url.pathname.endsWith("/gone")) return json(404);
+      return method === "DELETE" ? json(204) : json(200, { ...tokenRow, expires_on: body.expires_on });
     }
     return json(404);
   };
@@ -210,6 +222,52 @@ describe("sign-in", () => {
 
     expect(await api.session()).toEqual({ signedIn: false });
     expect(events).toContainEqual({ kind: "signed-out" });
+  });
+
+  describe("MCP tokens", () => {
+    it("lists, creates, re-dates and deletes tokens with the session's bearer token", async () => {
+      const { api, server } = setup();
+      await signIn(api);
+
+      expect(await api.listTokens()).toEqual({ ok: true, value: [tokenRow] });
+      const made = await api.createToken({ name: "Laptop", expiresOn: "2027-02-01" });
+      expect(made).toMatchObject({ ok: true, value: { name: "Laptop", expires_on: "2027-02-01", token: "new-secret" } });
+      expect(await api.setTokenExpiry("tok-1", "2027-03-01")).toMatchObject({ ok: true, value: { expires_on: "2027-03-01" } });
+      expect(await api.deleteToken("tok-1")).toEqual({ ok: true, value: null });
+
+      const calls = server.calls.filter((c) => c.url.includes("/auth/tokens"));
+      expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+        "GET /auth/tokens",
+        "POST /auth/tokens",
+        "PATCH /auth/tokens/tok-1",
+        "DELETE /auth/tokens/tok-1",
+      ]);
+      expect(calls.every((c) => c.auth === `Bearer ${TOKEN}`)).toBe(true);
+      expect(calls[1]!.body).toEqual({ name: "Laptop", expires_on: "2027-02-01" });
+    });
+
+    it("turns server and network failures into readable errors", async () => {
+      const { api, server } = setup();
+      await signIn(api);
+
+      expect(await api.createToken({ name: "x", expiresOn: "1999-01-01" })).toEqual({
+        ok: false,
+        error: "The expiry date must be from today to 365 days ahead.",
+      });
+      expect(await api.deleteToken("gone")).toEqual({ ok: false, error: "That token no longer exists." });
+      server.setDown(true);
+      expect(await api.listTokens()).toEqual({ ok: false, error: "Can't reach the server." });
+    });
+
+    it("refuses when signed out, and signs out when the server revokes the session", async () => {
+      const { api, server, events } = setup();
+      expect(await api.listTokens()).toEqual({ ok: false, error: "Not signed in." });
+      await signIn(api);
+      server.revoke();
+      expect(await api.listTokens()).toMatchObject({ ok: false });
+      expect(await api.session()).toEqual({ signedIn: false });
+      expect(events).toContainEqual({ kind: "signed-out" });
+    });
   });
 
   it("keeps local data when signing back in to the same server, wipes it for another server", async () => {

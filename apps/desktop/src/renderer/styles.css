@@ -872,3 +872,85 @@ kbd {
     transition: none !important;
   }
 }
+
+/* ---- MCP tokens -------------------------------------------------------------- */
+
+.editor.tokens {
+  width: min(640px, 100%);
+}
+
+.token-list {
+  gap: 10px;
+}
+
+.token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.token-info {
+  display: grid;
+  flex: 1 1 200px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.token-info .hint {
+  margin: 0;
+}
+
+.token-row input[type="date"],
+.token-new input[type="date"] {
+  width: auto;
+}
+
+.badge-expired {
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.token-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.token-new label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.token-new label:first-child {
+  flex: 1 1 220px;
+}
+
+.token-created {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.token-created p {
+  margin: 0;
+}
+
+.token-created code {
+  padding: 8px;
+  border-radius: var(--radius);
+  background: var(--field-bg, transparent);
+  border: 1px dashed var(--border);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.token-created .actions {
+  margin-top: 0;
+}
