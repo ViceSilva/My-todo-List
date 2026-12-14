@@ -69,6 +69,9 @@ app.whenReady().then(() => {
   win.once("ready-to-show", () => win?.show());
   void win.loadURL(appUrl);
 
+  // Start with Windows (installed builds only, so `pnpm dev` doesn't register Electron itself).
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: true });
+
   // electron-updater is CommonJS: take autoUpdater off the default export.
   startAutoUpdate({
     isPackaged: app.isPackaged,
