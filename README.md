@@ -32,6 +32,7 @@ Server environment (`apps/server/.env`, read by `dev` and `create-user`):
 | `HOST`         | `127.0.0.1` | Listen address                                                 |
 | `PORT`         | `3000`      | Listen port                                                    |
 | `TRUST_PROXY`  | `false`     | `true` only behind Caddy, so rate limiting sees the client IP |
+| `SIGNUP_CODE`  | (unset)     | Invite code required to create an account; unset disables sign-up |
 
 The desktop app's `better-sqlite3` needs a build for Electron's ABI. `dev`, `build` and `dist` fetch the prebuilt
 binary into `apps/desktop/native/electron/` first (`pnpm --filter desktop native` does just that step), while
@@ -87,7 +88,8 @@ Server (one instance only: the nightly scheduler runs in-process):
 1. Point a DNS name (e.g. `api.example.com`) at your server.
 2. On the server: clone the repo, `cd deploy && cp .env.example .env`, set `API_DOMAIN` and `POSTGRES_PASSWORD`,
    then `docker compose up -d --build`. Caddy gets the TLS certificate.
-3. Create the account (prompts for the password):
+3. Create accounts: set `SIGNUP_CODE` in `deploy/.env` and share it, so people can use "Create an account" in the desktop app.
+   Or create one from the shell (prompts for the password):
    `docker compose exec server node apps/server/src/cli/createUser.ts you@example.com`
 4. Copy `deploy/backups/` off-site on a schedule (`pg_dump` writes there nightly at 02:30 Chile time, 14 days kept).
 

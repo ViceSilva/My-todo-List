@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type pg from "pg";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.ts";
-import { createUser } from "./users.ts";
+import { createUser, EmailTakenError } from "./users.ts";
 import { DATABASE_URL, freshDb } from "./testDb.ts";
 
 const EMAIL = "me@example.com";
@@ -106,8 +106,9 @@ describe.skipIf(!DATABASE_URL)("createUser", () => {
   });
   afterAll(() => pool?.end());
 
-  it("refuses a second account (single-user app)", async () => {
+  it("allows several accounts but refuses a duplicate email in any case", async () => {
     await createUser(pool, "one@example.com", "long enough password");
-    await expect(createUser(pool, "two@example.com", "long enough password")).rejects.toThrow(/already exists/);
+    await createUser(pool, "two@example.com", "long enough password");
+    await expect(createUser(pool, "ONE@example.com", "long enough password")).rejects.toBeInstanceOf(EmailTakenError);
   });
 });

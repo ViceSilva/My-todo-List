@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bridge, DesktopEvent, SessionInfo, SignInInput, SignInResult } from "../shared/api.ts";
+import type { Bridge, CreateAccountInput, DesktopEvent, SessionInfo, SignInInput, SignInResult } from "../shared/api.ts";
 import { DEFAULT_SETTINGS } from "../shared/settings.ts";
 import { App } from "./App.tsx";
 
@@ -16,6 +16,10 @@ function fakeBridge(opts: { session?: SessionInfo; signIn?: (i: SignInInput) => 
       const r = opts.signIn?.(input) ?? { ok: true };
       if (r.ok) session = { signedIn: true, serverUrl: "https://todo.example.com", email: input.email };
       return r;
+    }),
+    createAccount: vi.fn(async (input: CreateAccountInput) => {
+      session = { signedIn: true, serverUrl: "https://todo.example.com", email: input.email };
+      return { ok: true } as SignInResult;
     }),
     signOut: vi.fn(async () => {
       session = { signedIn: false };
@@ -57,6 +61,29 @@ describe("App", () => {
     await screen.findByText("me@example.com");
     expect(bridge.signIn).toHaveBeenCalledWith({ email: "me@example.com", password: "secret" });
     expect(screen.queryByLabelText("Server URL")).toBeNull();
+  });
+
+  it("creates an account from the sign-in screen and lands in the app", async () => {
+    const { bridge } = fakeBridge();
+    render(<App api={bridge} />);
+    await screen.findByRole("heading", { name: "Sign in" });
+    fireEvent.click(screen.getByRole("button", { name: "New here? Create an account" }));
+    await screen.findByRole("heading", { name: "Create account" });
+
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "new@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a long enough password" } });
+    fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "different password!!" } });
+    fireEvent.change(screen.getByLabelText("Sign-up code"), { target: { value: "the-code" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "The passwords don't match.");
+    expect(bridge.createAccount).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a long enough password" } });
+    fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "a long enough password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    await screen.findByText("new@example.com");
+    expect(bridge.createAccount).toHaveBeenCalledWith({ email: "new@example.com", password: "a long enough password", signupCode: "the-code" });
   });
 
   it("shows the error from a failed sign-in and stays on the form", async () => {

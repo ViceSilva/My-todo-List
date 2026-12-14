@@ -100,34 +100,60 @@ export function createDesktop(deps: DesktopDeps) {
     }
   }
 
+  type AuthReply = { ok: true; token: string } | { ok: false; status: number; error: string };
+  /** POSTs to an /auth route; the status comes back so each caller words its own errors. */
+  async function authRequest(path: string, body: Record<string, string>): Promise<AuthReply> {
+    let res: Response;
+    try {
+      res = await doFetch(new URL(path, origin), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...body, ...(deps.deviceName ? { device_name: deps.deviceName } : {}) }),
+      });
+    } catch {
+      return { ok: false, status: 0, error: "Can't reach the server." };
+    }
+    if (res.status === 429) return { ok: false, status: 429, error: "Too many attempts. Try again later." };
+    if (!res.ok) return { ok: false, status: res.status, error: `The server answered ${res.status}.` };
+    const { token } = (await res.json()) as { token: string };
+    return { ok: true, token };
+  }
+
+  async function startSession(email: string, token: string) {
+    stopEngine();
+    const s: Session = { serverUrl: origin, email, token };
+    const account = `${origin} ${s.email.toLowerCase()}`;
+    if ((await deps.storage.account()) !== account) await deps.storage.resetForAccount(account);
+    // Without OS encryption the token lives in memory only: sign in again next launch.
+    if (deps.secrets.isAvailable()) writeFileSync(deps.sessionFile, deps.secrets.encrypt(JSON.stringify(s)));
+    startEngine(s);
+  }
+
   const api: DesktopApi = {
     async session(): Promise<SessionInfo> {
       return session ? { signedIn: true, serverUrl: session.serverUrl, email: session.email } : { signedIn: false };
     },
 
     async signIn({ email, password }): Promise<SignInResult> {
-      let res: Response;
-      try {
-        res = await doFetch(new URL("/auth/login", origin), {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ email: email.trim(), password, ...(deps.deviceName ? { device_name: deps.deviceName } : {}) }),
-        });
-      } catch {
-        return { ok: false, error: "Can't reach the server." };
+      const r = await authRequest("/auth/login", { email: email.trim(), password });
+      if (!r.ok) {
+        if (r.status === 401 || r.status === 400) return { ok: false, error: "Email or password is incorrect." };
+        return { ok: false, error: r.error };
       }
-      if (res.status === 401 || res.status === 400) return { ok: false, error: "Email or password is incorrect." };
-      if (res.status === 429) return { ok: false, error: "Too many attempts. Try again later." };
-      if (!res.ok) return { ok: false, error: `The server answered ${res.status}.` };
-      const { token } = (await res.json()) as { token: string };
+      await startSession(email.trim(), r.token);
+      return { ok: true };
+    },
 
-      stopEngine();
-      const s: Session = { serverUrl: origin, email: email.trim(), token };
-      const account = `${origin} ${s.email.toLowerCase()}`;
-      if ((await deps.storage.account()) !== account) await deps.storage.resetForAccount(account);
-      // Without OS encryption the token lives in memory only: sign in again next launch.
-      if (deps.secrets.isAvailable()) writeFileSync(deps.sessionFile, deps.secrets.encrypt(JSON.stringify(s)));
-      startEngine(s);
+    async createAccount({ email, password, signupCode }): Promise<SignInResult> {
+      const r = await authRequest("/auth/register", { email: email.trim(), password, signup_code: signupCode });
+      if (!r.ok) {
+        if (r.status === 403) return { ok: false, error: "That sign-up code is not valid." };
+        if (r.status === 404) return { ok: false, error: "This server isn't accepting new accounts." };
+        if (r.status === 409) return { ok: false, error: "That email is already registered." };
+        if (r.status === 400) return { ok: false, error: "Check the email, and use a password of at least 12 characters." };
+        return { ok: false, error: r.error };
+      }
+      await startSession(email.trim(), r.token);
       return { ok: true };
     },
 

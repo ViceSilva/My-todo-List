@@ -22,6 +22,7 @@ const app = await buildApp({
     },
   },
   trustProxy: process.env.TRUST_PROXY === "true",
+  signupCode: process.env.SIGNUP_CODE || undefined,
   onSeriesOp: seriesHook(),
 });
 await app.listen({ host: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000) });

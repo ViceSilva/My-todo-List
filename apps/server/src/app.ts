@@ -13,8 +13,9 @@ import {
   verifyPassword,
   type SessionUser,
 } from "./auth.ts";
-import { findUserByEmail } from "./users.ts";
-import { PullQuery, PushEnvelope, type OpResult } from "@todo/core";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { createUser, EmailTakenError, findUserByEmail } from "./users.ts";
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PullQuery, PushEnvelope, type OpResult } from "@todo/core";
 import { currentSeq, pull, pushOp, type SeriesHook } from "./sync.ts";
 import { SyncHub } from "./syncHub.ts";
 
@@ -33,6 +34,10 @@ export interface AppOptions {
   pool: pg.Pool;
   /** Login attempts allowed per client IP per window. */
   loginRateLimit?: { max: number; timeWindowMs: number };
+  /** Invite code required to create an account. Unset disables sign-up (the route is not registered). */
+  signupCode?: string;
+  /** Sign-up attempts allowed per client IP per window (default 5 per 15 minutes). */
+  registerRateLimit?: { max: number; timeWindowMs: number };
   logger?: FastifyServerOptions["logger"];
   /** Behind Caddy, so the client IP comes from X-Forwarded-For. */
   trustProxy?: boolean;
@@ -53,7 +58,17 @@ const LoginBody = z.object({
   password: z.string().min(1).max(1024),
   device_name: z.string().trim().min(1).max(100).optional(),
 });
+const RegisterBody = z.object({
+  email: z.email().max(254),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
+  signup_code: z.string().max(1024),
+  device_name: z.string().trim().min(1).max(100).optional(),
+});
 const SessionParams = z.object({ id: z.uuid() });
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
+/** Constant-time string comparison (hashing first makes the lengths equal). */
+const sameSecret = (a: string, b: string) => timingSafeEqual(sha256(a), sha256(b));
 
 const INVALID_LOGIN = { error: "invalid_credentials", message: "Email or password is incorrect." };
 const UNAUTHORIZED = { error: "unauthorized", message: "Sign in required." };
@@ -93,6 +108,31 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return { token };
     },
   );
+
+  const signupCode = opts.signupCode;
+  if (signupCode) {
+    const regLimit = opts.registerRateLimit ?? { max: 5, timeWindowMs: 15 * 60_000 };
+    app.post(
+      "/auth/register",
+      { config: { rateLimit: { max: regLimit.max, timeWindow: regLimit.timeWindowMs } } },
+      async (req, reply) => {
+        const body = parse(RegisterBody, req.body);
+        if (!sameSecret(body.signup_code, signupCode)) {
+          return reply.code(403).send({ error: "invalid_signup_code", message: "That sign-up code is not valid." });
+        }
+        try {
+          const userId = await createUser(pool, body.email, body.password);
+          const token = await createSession(pool, userId, body.device_name ?? null);
+          return reply.code(201).send({ token });
+        } catch (err) {
+          if (err instanceof EmailTakenError) {
+            return reply.code(409).send({ error: "email_taken", message: "That email is already registered." });
+          }
+          throw err;
+        }
+      },
+    );
+  }
 
   // Everything registered in here requires a live session.
   await app.register(async (authed) => {

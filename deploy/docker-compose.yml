@@ -35,6 +35,7 @@ services:
       HOST: 0.0.0.0
       PORT: "3000"
       TRUST_PROXY: "true"
+      SIGNUP_CODE: ${SIGNUP_CODE:-}
     depends_on:
       postgres:
         condition: service_healthy

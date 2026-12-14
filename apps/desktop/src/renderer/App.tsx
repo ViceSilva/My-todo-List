@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { MIN_PASSWORD_LENGTH } from "@todo/core";
 import type { Bridge, SessionInfo } from "../shared/api.ts";
 import { ApiContext, useApi } from "./hooks.ts";
 import type { Settings, Theme } from "../shared/settings.ts";
@@ -75,41 +76,77 @@ export function App({ api }: { api: Bridge }) {
 
 function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const api = useApi();
+  const [creating, setCreating] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setError(null);
-    const result = await api.signIn({ email, password });
+    if (creating) {
+      if (password.length < MIN_PASSWORD_LENGTH) return setError(`Use a password of at least ${MIN_PASSWORD_LENGTH} characters.`);
+      if (password !== confirm) return setError("The passwords don't match.");
+    }
+    setBusy(true);
+    const result = creating ? await api.createAccount({ email, password, signupCode: code }) : await api.signIn({ email, password });
     setBusy(false);
     if (result.ok) return onSignedIn();
     setError(result.error);
     setPassword("");
+    setConfirm("");
+  }
+
+  function toggle() {
+    setCreating(!creating);
+    setError(null);
+    setPassword("");
+    setConfirm("");
   }
 
   return (
     <main className="signin">
       <form onSubmit={submit} className="signin-form">
-        <h1>Sign in</h1>
+        <h1>{creating ? "Create account" : "Sign in"}</h1>
         <label>
           Email
           <input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
         </label>
         <label>
           Password
-          <input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input
+            type="password"
+            required
+            autoComplete={creating ? "new-password" : "current-password"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </label>
+        {creating && (
+          <>
+            <label>
+              Confirm password
+              <input type="password" required autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            </label>
+            <label>
+              Sign-up code
+              <input type="text" required autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} />
+            </label>
+          </>
+        )}
         {error && (
           <p role="alert" className="error">
             {error}
           </p>
         )}
         <button type="submit" disabled={busy}>
-          Sign in
+          {creating ? "Create account" : "Sign in"}
+        </button>
+        <button type="button" className="quiet" onClick={toggle}>
+          {creating ? "Have an account? Sign in" : "New here? Create an account"}
         </button>
       </form>
     </main>

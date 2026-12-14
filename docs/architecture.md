@@ -140,7 +140,7 @@ The UI only reads from the local database and only writes through the sync engin
 
 ## Auth, security and deployment
 
-There is one account, created from the command line. The app has no public sign-up.
+Accounts are created from the desktop sign-in screen (`POST /auth/register`) or the `create-user` CLI. Sign-up needs the server's `SIGNUP_CODE`; with none set, the route does not exist. Each account's data is isolated by `user_id` on every query. See [ADR 0003](adr/0003-multi-user-sign-up-with-invite-code.md).
 
 **Auth:**
 

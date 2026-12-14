@@ -9,6 +9,7 @@ type Arg<M extends keyof SyncEngine, I extends number = 0> = SyncEngine[M] exten
 export type SessionInfo = { signedIn: false } | { signedIn: true; serverUrl: string; email: string };
 export type SignInInput = { email: string; password: string };
 export type SignInResult = { ok: true } | { ok: false; error: string };
+export type CreateAccountInput = { email: string; password: string; signupCode: string };
 
 /**
  * Pushed from main to the UI: query again on `changed`; show sign-in on `signed-out`; tell the
@@ -22,6 +23,8 @@ export type DesktopEvent =
 export interface DesktopApi {
   session(): Promise<SessionInfo>;
   signIn(input: SignInInput): Promise<SignInResult>;
+  /** Creates an account on the server and signs in to it. */
+  createAccount(input: CreateAccountInput): Promise<SignInResult>;
   signOut(): Promise<void>;
 
   /** Live todos dated `from`..`to` inclusive (`YYYY-MM-DD`), by date, sort_key, then id. */
@@ -54,6 +57,7 @@ export interface DesktopApi {
 export const API_METHODS = [
   "session",
   "signIn",
+  "createAccount",
   "signOut",
   "todosBetween",
   "backlog",
