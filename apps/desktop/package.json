@@ -1,7 +1,7 @@
 {
   "name": "@todo/desktop",
   "productName": "Todo",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -64,8 +64,8 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "YOUR_GITHUB_USER",
-      "repo": "todo-app"
+      "owner": "ViceSilva",
+      "repo": "My-todo-List"
     }
   }
 }
