@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@10.34.9",
   "scripts": {
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm -r --workspace-concurrency=1 --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
     "dev:server": "pnpm --filter @todo/server dev",
     "dev:desktop": "pnpm --filter @todo/desktop dev"
