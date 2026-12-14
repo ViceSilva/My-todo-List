@@ -31,6 +31,7 @@ app.whenReady().then(() => {
   let win: BrowserWindow | null = null;
 
   const desktop = createDesktop({
+    serverUrl: __SERVER_URL__,
     storage,
     sessionFile: join(data, "session.bin"),
     settingsFile: join(data, "settings.json"),

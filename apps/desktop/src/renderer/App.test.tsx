@@ -14,7 +14,7 @@ function fakeBridge(opts: { session?: SessionInfo; signIn?: (i: SignInInput) => 
     session: vi.fn(async () => session),
     signIn: vi.fn(async (input: SignInInput) => {
       const r = opts.signIn?.(input) ?? { ok: true };
-      if (r.ok) session = { signedIn: true, serverUrl: input.serverUrl, email: input.email };
+      if (r.ok) session = { signedIn: true, serverUrl: "https://todo.example.com", email: input.email };
       return r;
     }),
     signOut: vi.fn(async () => {
@@ -38,8 +38,7 @@ function fakeBridge(opts: { session?: SessionInfo; signIn?: (i: SignInInput) => 
   return { bridge, fire };
 }
 
-function fillSignIn(serverUrl: string, email: string, password: string) {
-  fireEvent.change(screen.getByLabelText("Server URL"), { target: { value: serverUrl } });
+function fillSignIn(email: string, password: string) {
   fireEvent.change(screen.getByLabelText("Email"), { target: { value: email } });
   fireEvent.change(screen.getByLabelText("Password"), { target: { value: password } });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -53,17 +52,18 @@ describe("App", () => {
     render(<App api={bridge} />);
 
     await screen.findByRole("heading", { name: "Sign in" });
-    fillSignIn("https://todo.example.com", "me@example.com", "secret");
+    fillSignIn("me@example.com", "secret");
 
     await screen.findByText("me@example.com");
-    expect(bridge.signIn).toHaveBeenCalledWith({ serverUrl: "https://todo.example.com", email: "me@example.com", password: "secret" });
+    expect(bridge.signIn).toHaveBeenCalledWith({ email: "me@example.com", password: "secret" });
+    expect(screen.queryByLabelText("Server URL")).toBeNull();
   });
 
   it("shows the error from a failed sign-in and stays on the form", async () => {
     const { bridge } = fakeBridge({ signIn: () => ({ ok: false, error: "Email or password is incorrect." }) });
     render(<App api={bridge} />);
     await screen.findByRole("heading", { name: "Sign in" });
-    fillSignIn("https://todo.example.com", "me@example.com", "wrong");
+    fillSignIn("me@example.com", "wrong");
 
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Email or password is incorrect.");
     expect(screen.getByLabelText("Password")).toHaveProperty("value", "");

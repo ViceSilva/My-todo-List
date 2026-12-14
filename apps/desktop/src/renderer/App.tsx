@@ -75,7 +75,6 @@ export function App({ api }: { api: Bridge }) {
 
 function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const api = useApi();
-  const [serverUrl, setServerUrl] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +84,7 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const result = await api.signIn({ serverUrl, email, password });
+    const result = await api.signIn({ email, password });
     setBusy(false);
     if (result.ok) return onSignedIn();
     setError(result.error);
@@ -96,10 +95,6 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
     <main className="signin">
       <form onSubmit={submit} className="signin-form">
         <h1>Sign in</h1>
-        <label>
-          Server URL
-          <input type="url" required placeholder="https://todo.example.com" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} />
-        </label>
         <label>
           Email
           <input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />

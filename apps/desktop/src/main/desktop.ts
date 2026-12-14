@@ -16,6 +16,8 @@ export interface SecretBox {
 }
 
 export interface DesktopDeps {
+  /** The one server this build signs in to (set at build time, not typed by the user). */
+  serverUrl: string;
   storage: SqliteStorage;
   /** Where the encrypted session (server URL, email, token) is kept. */
   sessionFile: string;
@@ -38,6 +40,9 @@ interface Session {
 }
 
 export function createDesktop(deps: DesktopDeps) {
+  const url = new URL(deps.serverUrl);
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`Bad server URL: ${deps.serverUrl}`);
+  const origin = url.origin;
   const doFetch = deps.fetch ?? fetch;
   let session: Session | null = null;
   let engine: SyncEngine | null = null;
@@ -100,15 +105,7 @@ export function createDesktop(deps: DesktopDeps) {
       return session ? { signedIn: true, serverUrl: session.serverUrl, email: session.email } : { signedIn: false };
     },
 
-    async signIn({ serverUrl, email, password }): Promise<SignInResult> {
-      let origin: string;
-      try {
-        const url = new URL(serverUrl.trim());
-        if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error();
-        origin = url.origin;
-      } catch {
-        return { ok: false, error: "Enter a valid server URL, e.g. https://todo.example.com" };
-      }
+    async signIn({ email, password }): Promise<SignInResult> {
       let res: Response;
       try {
         res = await doFetch(new URL("/auth/login", origin), {

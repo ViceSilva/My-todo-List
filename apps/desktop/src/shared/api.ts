@@ -7,7 +7,7 @@ type Arg<M extends keyof SyncEngine, I extends number = 0> = SyncEngine[M] exten
 // Reads come from the local SQLite copy; writes go through the sync engine.
 
 export type SessionInfo = { signedIn: false } | { signedIn: true; serverUrl: string; email: string };
-export type SignInInput = { serverUrl: string; email: string; password: string };
+export type SignInInput = { email: string; password: string };
 export type SignInResult = { ok: true } | { ok: false; error: string };
 
 /**

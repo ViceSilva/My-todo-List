@@ -84,12 +84,13 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(server = fakeServer(), dir = mkdtempSync(join(tmpdir(), "todo-desktop-"))) {
+function setup(server = fakeServer(), dir = mkdtempSync(join(tmpdir(), "todo-desktop-")), serverUrl = SERVER) {
   if (!dirs.includes(dir)) dirs.push(dir);
   const storage = new SqliteStorage(join(dir, "todo.db"));
   const sockets = fakeSockets();
   const events: DesktopEvent[] = [];
   const desktop = createDesktop({
+    serverUrl,
     storage,
     sessionFile: join(dir, "session.bin"),
     settingsFile: join(dir, "settings.json"),
@@ -107,7 +108,7 @@ function setup(server = fakeServer(), dir = mkdtempSync(join(tmpdir(), "todo-des
 }
 
 const signIn = (api: ReturnType<typeof setup>["api"], password = "secret") =>
-  api.signIn({ serverUrl: SERVER, email: "me@example.com", password });
+  api.signIn({ email: "me@example.com", password });
 
 function serverTodo(fields: Partial<Todo> = {}): Todo {
   return {
@@ -155,22 +156,18 @@ describe("sign-in", () => {
     expect(secrets.decrypt(onDisk)).toContain(TOKEN);
   });
 
-  it("accepts a server URL with a trailing slash or path and keeps only the origin", async () => {
-    const { api, server } = setup();
-    await api.signIn({ serverUrl: `${SERVER}/`, email: "me@example.com", password: "secret" });
+  it("signs in to the configured server, keeping only the origin of its URL", async () => {
+    const { api, server } = setup(fakeServer(), undefined, `${SERVER}/some/path/`);
+    await signIn(api);
     expect(server.calls[0]!.url).toBe(`${SERVER}/auth/login`);
     expect(await api.session()).toMatchObject({ serverUrl: SERVER });
   });
 
-  it("reports wrong credentials, an unreachable server and a bad URL without signing in", async () => {
+  it("reports wrong credentials and an unreachable server without signing in", async () => {
     const { api, server } = setup();
     expect(await signIn(api, "nope")).toEqual({ ok: false, error: "Email or password is incorrect." });
     server.setDown(true);
     expect(await signIn(api)).toEqual({ ok: false, error: "Can't reach the server." });
-    expect(await api.signIn({ serverUrl: "not a url", email: "me@example.com", password: "secret" })).toEqual({
-      ok: false,
-      error: "Enter a valid server URL, e.g. https://todo.example.com",
-    });
     expect(await api.session()).toEqual({ signedIn: false });
   });
 
@@ -216,7 +213,7 @@ describe("sign-in", () => {
   });
 
   it("keeps local data when signing back in to the same server, wipes it for another server", async () => {
-    const { api } = setup();
+    const { api, server, dir } = setup();
     await signIn(api);
     const id = await api.createTodo({ title: "Mine", date: "2026-12-01", sort_key: "a0" });
     await api.signOut();
@@ -224,9 +221,11 @@ describe("sign-in", () => {
     await signIn(api);
     expect((await api.todosBetween("2026-12-01", "2026-12-01")).map((t) => t.id)).toEqual([id]);
     await api.signOut();
+    for (const c of cleanups.splice(0)) c(); // close this instance before reopening the same data folder
 
-    await api.signIn({ serverUrl: "https://other.example.test", email: "me@example.com", password: "secret" });
-    expect(await api.todosBetween("2026-12-01", "2026-12-01")).toEqual([]);
+    const other = setup(server, dir, "https://other.example.test");
+    await signIn(other.api);
+    expect(await other.api.todosBetween("2026-12-01", "2026-12-01")).toEqual([]);
   });
 });
 
