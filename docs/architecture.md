@@ -136,6 +136,8 @@ The UI only reads from the local database and only writes through the sync engin
 
 **Android (later):** an Expo app with only the day view. It uses the same `packages/core` sync engine with an expo-sqlite storage adapter. Nothing on the server changes. Its session token lives in Android secure storage.
 
+**MCP server (`apps/mcp`):** lets Claude use the planner through the same actions as the desktop app (todos, categories, series, moves and done state). It is another device with its own session (`Claude (MCP)`, revocable like any other), but online-only: it keeps no local database or outbox. Each tool call pulls first, builds its op on the fresh `version`, pushes and waits for the result, so a rejected or dropped change comes back to Claude as a tool error instead of being undone later. Column order and drop placement come from the same `packages/core` planner functions the desktop uses. Its device id is generated per process.
+
 ## Auth, security and deployment
 
 There is one account, created from the command line. The app has no public sign-up.

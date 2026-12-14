@@ -1,7 +1,7 @@
 # Built from the repo root (see deploy/docker-compose.yml). Node runs the TypeScript directly.
 FROM node:26-slim
 WORKDIR /app
-RUN corepack enable
+RUN npm install -g pnpm@10.34.9
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
 COPY packages/core/package.json packages/core/
 COPY apps/server/package.json apps/server/

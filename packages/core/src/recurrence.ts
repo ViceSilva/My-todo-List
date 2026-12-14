@@ -1,4 +1,4 @@
-import { addDays, dayOfWeek, weeksBetween, type LocalDate } from "./dates.ts";
+import { addDays, dayOfWeek, weekStart, weeksBetween, type LocalDate } from "./dates.ts";
 import type { Series } from "./schemas.ts";
 
 /** The rule fields of a series. */
@@ -39,4 +39,9 @@ export function scheduledDates(rule: RecurrenceRule, from: LocalDate, to: LocalD
   const dates: LocalDate[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) if (matchesRule(rule, d)) dates.push(d);
   return dates;
+}
+
+/** Monday of the week holding the first `day` (ISO weekday) on or after `start`: week 1 of a biweekly series. */
+export function biweeklyAnchor(start: LocalDate, day: number): LocalDate {
+  return weekStart(addDays(start, (day - dayOfWeek(start) + 7) % 7));
 }

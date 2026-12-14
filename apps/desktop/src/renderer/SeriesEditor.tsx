@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { addDays, dayOfWeek, today, weekStart, type LocalDate, type OverdueBehavior, type RuleType, type Series } from "@todo/core";
+import { biweeklyAnchor, dayOfWeek, today, type LocalDate, type OverdueBehavior, type RuleType, type Series } from "@todo/core";
 import { useApi, useLiveQuery } from "./hooks.ts";
 
 // The series list and the editor for all five rule types (Tab 1.md > Recurring series).
@@ -57,10 +57,6 @@ function draftOf(s: Series | null): Draft {
   };
 }
 
-/** Monday of the week holding the first `day` on or after `start`: week 1 of a biweekly series. */
-function anchorWeek(start: LocalDate, day: number): LocalDate {
-  return weekStart(addDays(start, (day - dayOfWeek(start) + 7) % 7));
-}
 
 /** The draft as series fields; an untouched biweekly rule keeps its stored anchor. */
 function fieldsOf(d: Draft, original: Series | null) {
@@ -78,7 +74,7 @@ function fieldsOf(d: Draft, original: Series | null) {
     rule_type: d.rule_type,
     weekdays: d.rule_type === "weekdays" ? [...d.weekdays].sort() : single ? [d.day] : [],
     monthly_ordinal: d.rule_type === "monthly" ? d.ordinal : null,
-    anchor_week: d.rule_type !== "biweekly" ? null : sameBiweekly ? original.anchor_week : anchorWeek(d.start_date, d.day),
+    anchor_week: d.rule_type !== "biweekly" ? null : sameBiweekly ? original.anchor_week : biweeklyAnchor(d.start_date, d.day),
     start_date: d.start_date,
   };
 }

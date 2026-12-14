@@ -7,6 +7,7 @@ Spec and architecture: `docs/architecture.md`, `GLOSSARY.md` and the ADRs in `do
 packages/core   shared zod schemas, Chile dates, sort keys, recurrence, client sync engine (push, pull, WebSocket)
 apps/server     Fastify API, auth, sync + conflict rules, series generation, nightly rollover
 apps/desktop    Electron + React; local SQLite (better-sqlite3) + outbox; NSIS installer + auto-update
+apps/mcp        MCP server (stdio) so Claude can read and change the planner like the app does
 deploy/         production docker compose: Postgres, server, Caddy (HTTPS + HSTS), nightly pg_dump
 ```
 
@@ -52,7 +53,32 @@ docker compose -f docker-compose.dev.yml exec postgres createdb -U todo todo_tes
 DATABASE_URL=postgres://todo:todo@localhost:5432/todo_test pnpm test
 ```
 
-Desktop tests run in plain Node (SQLite in memory, fake server, jsdom for the UI); no Electron needed.
+Desktop tests run in plain Node (SQLite in memory, fake server, jsdom for the UI); no Electron needed. The MCP tests
+use the same `DATABASE_URL` (they run the real server), which is why `pnpm test` runs one package at a time.
+
+## Claude (MCP)
+
+`apps/mcp` is an MCP server that gives Claude the app's actions: list todos (by date range or backlog), categories
+and series; create, edit, move, tick off and delete todos; create, edit and delete categories and repeating series.
+It signs in as its own device, so it shows in the session list and can be revoked on its own.
+
+1. Get a session token (prompts for your password; the token is printed on stdout):
+
+   ```sh
+   pnpm --filter @todo/mcp login https://api.example.com you@example.com
+   ```
+
+2. Register it with Claude Code (the login command prints this line with your paths filled in):
+
+   ```sh
+   claude mcp add todo --scope user -e TODO_SERVER_URL=https://api.example.com -e TODO_TOKEN=<token> -- node C:/path/to/todo-app/apps/mcp/src/index.ts
+   ```
+
+   For Claude Desktop, add the same command, args and env under `mcpServers.todo` in `claude_desktop_config.json`.
+
+Then ask Claude things like "add 'call the bank' to Friday" or "move everything left from today to tomorrow".
+Dates follow the app's time zone (America/Santiago). If the token leaks, revoke that session with
+`GET /auth/sessions` and `DELETE /auth/sessions/:id`.
 
 ## Deploy
 
