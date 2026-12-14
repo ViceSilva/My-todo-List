@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { keysBetween, SERVER_WRITER, today as localToday, type FieldVersion, type LocalDate } from "@todo/core";
+import { keysBetween, SERVER_WRITER, today as localToday, windowEnd, type FieldVersion, type LocalDate } from "@todo/core";
 import { extendWindow } from "./series.ts";
 import { currentSeq, withSyncTx, writeRow, type SeriesRow } from "./sync.ts";
 
@@ -82,12 +82,23 @@ async function rollover(client: pg.PoolClient, today: LocalDate): Promise<void> 
   }
 }
 
-/** Generates every live series' instances through windowEnd(today). */
+const SERIES_BATCH = 100;
+
+/** Generates every live series' instances through windowEnd(today), a batch of rows at a time. */
 async function extendWindows(client: pg.PoolClient, today: LocalDate): Promise<void> {
-  const { rows } = await client.query<SeriesRow & { user_id: string }>(
-    "SELECT * FROM series WHERE deleted_at IS NULL ORDER BY id FOR UPDATE",
-  );
-  for (const series of rows) await extendWindow(client, series.user_id, series, today);
+  const end = windowEnd(today);
+  let after = "00000000-0000-0000-0000-000000000000";
+  for (;;) {
+    const { rows } = await client.query<SeriesRow & { user_id: string }>(
+      `SELECT * FROM series
+        WHERE deleted_at IS NULL AND id > $1 AND (generated_until IS NULL OR generated_until < $2)
+        ORDER BY id LIMIT $3 FOR UPDATE`,
+      [after, end, SERIES_BATCH],
+    );
+    for (const series of rows) await extendWindow(client, series.user_id, series, today);
+    if (rows.length < SERIES_BATCH) return;
+    after = rows[rows.length - 1]!.id;
+  }
 }
 
 export interface SchedulerOptions extends NightlyOptions {

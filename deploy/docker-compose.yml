@@ -1,10 +1,18 @@
 # Production stack: one server instance (the in-process scheduler relies on that).
 # Usage, from deploy/: cp .env.example .env, edit it, then `docker compose up -d --build`.
 # Create the account: docker compose exec server node apps/server/src/cli/createUser.ts you@example.com
+# Every service caps its container log so request logs can't fill the host disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: todo
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
@@ -21,6 +29,7 @@ services:
       context: ..
       dockerfile: deploy/server.Dockerfile
     restart: unless-stopped
+    logging: *logging
     environment:
       DATABASE_URL: postgres://todo:${POSTGRES_PASSWORD}@postgres:5432/todo
       HOST: 0.0.0.0
@@ -33,6 +42,7 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in deploy/.env}
     ports:
@@ -51,6 +61,7 @@ services:
   backup:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       PGHOST: postgres
       PGUSER: todo

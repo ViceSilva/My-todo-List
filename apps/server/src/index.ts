@@ -15,7 +15,12 @@ await migrate(pool);
 
 const app = await buildApp({
   pool,
-  logger: true,
+  logger: {
+    serializers: {
+      // Keep a request's log line short however long the URL is.
+      req: (req) => ({ method: req.method, url: req.url?.slice(0, 200), remoteAddress: req.ip }),
+    },
+  },
   trustProxy: process.env.TRUST_PROXY === "true",
   onSeriesOp: seriesHook(),
 });

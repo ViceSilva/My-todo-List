@@ -54,6 +54,15 @@ export async function revokeSession(pool: pg.Pool, userId: string, sessionId: st
   return rowCount === 1;
 }
 
+/** Whether the session is still live, without sliding its expiry (for open sockets). */
+export async function sessionIsLive(pool: pg.Pool, sessionId: string): Promise<boolean> {
+  const { rowCount } = await pool.query(
+    "SELECT 1 FROM sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
+    [sessionId],
+  );
+  return rowCount === 1;
+}
+
 export async function listSessions(pool: pg.Pool, userId: string) {
   const { rows } = await pool.query<{ id: string; device_name: string | null; created_at: Date; last_used_at: Date }>(
     `SELECT id, device_name, created_at, last_used_at FROM sessions

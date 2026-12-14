@@ -86,4 +86,61 @@ describe.skipIf(!DATABASE_URL)("sync notifications over WebSocket", () => {
     laptop.ws.terminate();
     desktop.ws.terminate();
   });
+
+  const closed = (ws: WebSocket) => new Promise<number>((resolve) => ws.once("close", (code) => resolve(code)));
+
+  it("closes the sockets of a session when it is revoked, and leaves other sessions' sockets open", async () => {
+    const userId = await createUser(pool, "other@example.com", "pw");
+    const doomed = await createSession(pool, userId, "leaked");
+    const kept = await createSession(pool, userId, "kept");
+    const leaked = await connect({ authorization: `Bearer ${doomed}` });
+    const keeper = await connect({ authorization: `Bearer ${kept}` });
+    const sessions = (
+      await app.inject({ method: "GET", url: "/auth/sessions", headers: { authorization: `Bearer ${kept}` } })
+    ).json() as { id: string; device_name: string }[];
+    const leakedId = sessions.find((s) => s.device_name === "leaked")!.id;
+
+    const gone = closed(leaked.ws);
+    const res = await app.inject({
+      method: "DELETE",
+      url: `/auth/sessions/${leakedId}`,
+      headers: { authorization: `Bearer ${kept}` },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(await gone).toBe(4401);
+    expect(keeper.ws.readyState).toBe(WebSocket.OPEN);
+    keeper.ws.terminate();
+  });
+
+  it("closes the socket on logout", async () => {
+    const userId = await createUser(pool, "logout@example.com", "pw");
+    const t = await createSession(pool, userId, "phone");
+    const c = await connect({ authorization: `Bearer ${t}` });
+    const gone = closed(c.ws);
+    await app.inject({ method: "POST", url: "/auth/logout", headers: { authorization: `Bearer ${t}` } });
+    expect(await gone).toBe(4401);
+  });
+
+  it("closes the socket when its session expires", async () => {
+    const userId = await createUser(pool, "expiry@example.com", "pw");
+    const t = await createSession(pool, userId, "old");
+    const quick = await buildApp({ pool, socketRecheckMs: 50 });
+    const quickUrl = (await quick.listen({ port: 0, host: "127.0.0.1" })).replace("http", "ws") + "/sync/ws";
+    try {
+      const ws = new WebSocket(quickUrl, { headers: { authorization: `Bearer ${t}` } });
+      await new Promise((r) => ws.once("open", r));
+      const gone = closed(ws);
+      await pool.query("UPDATE sessions SET expires_at = now() - interval '1 second' WHERE user_id = $1", [userId]);
+      expect(await gone).toBe(4401);
+    } finally {
+      await quick.close();
+    }
+  });
+
+  it("drops a client that sends an oversized message", async () => {
+    const c = await connect();
+    const gone = closed(c.ws);
+    c.ws.send("x".repeat(10_000));
+    expect(await gone).toBe(1009);
+  });
 });

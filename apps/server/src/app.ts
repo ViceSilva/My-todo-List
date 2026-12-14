@@ -9,6 +9,7 @@ import {
   dummyPasswordHash,
   listSessions,
   revokeSession,
+  sessionIsLive,
   verifyPassword,
   type SessionUser,
 } from "./auth.ts";
@@ -38,6 +39,8 @@ export interface AppOptions {
   /** Runs inside the push transaction after each applied series op (ticket 05: instances). */
   onSeriesOp?: SeriesHook;
   syncHub?: SyncHub;
+  /** How often open sockets re-check their session (default 5 minutes). */
+  socketRecheckMs?: number;
 }
 
 /** Parses a request part with zod; failures become 400s via the error handler. */
@@ -69,7 +72,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   await app.register(rateLimit, { global: false });
-  await app.register(websocket);
+  // Clients never send data over the socket, so keep inbound messages tiny.
+  await app.register(websocket, { options: { maxPayload: 1024 } });
   const hub = opts.syncHub ?? new SyncHub();
   app.decorate("syncHub", hub);
 
@@ -104,6 +108,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
     authed.post("/auth/logout", async (req, reply) => {
       await revokeSession(pool, req.auth.userId, req.auth.sessionId);
+      hub.closeSession(req.auth.userId, req.auth.sessionId);
       return reply.code(204).send();
     });
 
@@ -115,6 +120,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     authed.delete("/auth/sessions/:id", async (req, reply) => {
       const { id } = parse(SessionParams, req.params);
       const revoked = await revokeSession(pool, req.auth.userId, id);
+      if (revoked) hub.closeSession(req.auth.userId, id);
       return reply.code(revoked ? 204 : 404).send();
     });
 
@@ -139,9 +145,20 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
     // Only announces new seqs; data still travels over push and pull.
     authed.get("/sync/ws", { websocket: true }, async (socket, req) => {
-      const userId = req.auth.userId;
-      const remove = hub.add(userId, socket);
-      socket.on("close", remove);
+      const { userId, sessionId } = req.auth;
+      const remove = hub.add(userId, sessionId, socket);
+      // Sockets don't slide the session's expiry, so re-check it now and then.
+      const recheck = setInterval(() => {
+        sessionIsLive(pool, sessionId).then(
+          (live) => live || hub.closeSession(userId, sessionId),
+          () => {},
+        );
+      }, opts.socketRecheckMs ?? 5 * 60_000);
+      recheck.unref();
+      socket.on("close", () => {
+        clearInterval(recheck);
+        remove();
+      });
       socket.send(JSON.stringify({ type: "seq", seq: await currentSeq(pool, userId) }));
     });
   });

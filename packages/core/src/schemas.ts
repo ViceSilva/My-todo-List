@@ -69,7 +69,8 @@ export const Series = z.object({
   ...todoFields,
   overdue_behavior: OverdueBehavior.default("stay"),
   rule_type: RuleType,
-  weekdays: z.array(Weekday),
+  /** At most one entry per ISO weekday, so a row can't be padded to megabytes. */
+  weekdays: z.array(Weekday).max(7),
   /** 1–4, or −1 for the last such weekday of the month. */
   monthly_ordinal: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(-1)]).nullable(),
   /** Monday of the first instance's week (biweekly). */

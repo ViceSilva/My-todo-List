@@ -101,6 +101,12 @@ describe("Series", () => {
     expect(Series.safeParse({ ...monthly, monthly_ordinal: 0 }).success).toBe(false);
   });
 
+  it("rejects more than seven weekdays", () => {
+    expect(Series.safeParse({ ...series, weekdays: [1, 2, 3, 4, 5, 6, 7] }).success).toBe(true);
+    expect(Series.safeParse({ ...series, weekdays: Array(8).fill(1) }).success).toBe(false);
+    expect(Series.safeParse({ ...series, weekdays: Array(500_000).fill(1) }).success).toBe(false);
+  });
+
   it("rejects weekdays outside 1 (Mon) to 7 (Sun) and unknown rule types", () => {
     expect(Series.safeParse({ ...series, weekdays: [0] }).success).toBe(false);
     expect(Series.safeParse({ ...series, rule_type: "yearly" }).success).toBe(false);
