@@ -337,9 +337,9 @@ describe("UI settings", () => {
   it("starts with defaults and keeps saved settings across restarts, signed in or not", async () => {
     const dir = mkdtempSync(join(tmpdir(), "todo-desktop-"));
     const first = setup(fakeServer(), dir);
-    expect(await first.api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, theme: "system" });
+    expect(await first.api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "system" });
 
-    const saved = { view: "day", date: "2026-12-03", categoryId: "c1", backlogOpen: false, theme: "dark" } as const;
+    const saved = { view: "day", date: "2026-12-03", categoryId: "c1", backlogOpen: false, hideDone: true, theme: "dark" } as const;
     await first.api.saveSettings(saved);
     first.desktop.close();
 
@@ -353,7 +353,7 @@ describe("UI settings", () => {
     expect((await api.loadSettings()).view).toBe("week");
 
     writeFileSync(join(dir, "settings.json"), JSON.stringify({ view: "month", date: "soon", categoryId: 7, backlogOpen: "no", theme: "light" }));
-    expect(await api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, theme: "light" });
+    expect(await api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "light" });
     await expect(api.saveSettings({ view: "month" } as never)).rejects.toThrow();
   });
 });

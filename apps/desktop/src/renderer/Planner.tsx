@@ -15,7 +15,7 @@ import {
 import { addDays, today, type LocalDate, type Todo } from "@todo/core";
 import { useApi, useLiveQuery } from "./hooks.ts";
 import { useSettings } from "./settings.ts";
-import { chunkDays, endKey, orderBacklog, orderDay, planDrop, stepChunk, type DropTarget, type View } from "./planner.ts";
+import { chunkDays, endKey, orderBacklog, orderDay, planDrop, shown, stepChunk, type DropTarget, type View } from "./planner.ts";
 import { isTextField, shortcutFor, type ShortcutAction } from "./shortcuts.ts";
 import { ShortcutsHelp } from "./ShortcutsHelp.tsx";
 import { CategoryManager } from "./CategoryManager.tsx";
@@ -167,6 +167,9 @@ export function Planner() {
             <button type="button" className="quiet" onClick={() => setPanel("categories")}>
               Categories
             </button>
+            <button type="button" className="quiet" aria-pressed={settings.hideDone} onClick={() => update({ hideDone: !settings.hideDone })}>
+              {settings.hideDone ? "Show done" : "Hide done"}
+            </button>
             <select className="filter" aria-label="Category filter" value={filter ?? ""} onChange={(e) => update({ categoryId: e.target.value || null })}>
               <option value="">All categories</option>
               {(categories ?? []).map((c) => (
@@ -186,10 +189,10 @@ export function Planner() {
           )}
           <div className={`days cols-${days.length}`}>
             {days.map((date) => (
-              <DayColumn key={date} date={date} todos={orderDay(columnOf(date))} when={date < now ? "past" : date === now ? "today" : "future"} />
+              <DayColumn key={date} date={date} todos={orderDay(columnOf(date))} hideDone={settings.hideDone} when={date < now ? "past" : date === now ? "today" : "future"} />
             ))}
           </div>
-          <Backlog todos={backlog} />
+          <Backlog todos={backlog} hideDone={settings.hideDone} />
         </div>
         <DragOverlay dropAnimation={null}>{dragging && <div className="todo drag-overlay">{dragging.title}</div>}</DragOverlay>
         {editing && <TodoEditor key={editing.id} todo={editing} onClose={closeEditor} />}
@@ -202,7 +205,7 @@ export function Planner() {
   );
 }
 
-function DayColumn({ date, todos, when }: { date: LocalDate; todos: Todo[]; when: "past" | "today" | "future" }) {
+function DayColumn({ date, todos, when, hideDone }: { date: LocalDate; todos: Todo[]; hideDone: boolean; when: "past" | "today" | "future" }) {
   const { setNodeRef, isOver } = useDroppable({ id: `day:${date}`, data: { date, before: null } satisfies DropTarget });
   return (
     <section ref={setNodeRef} className={`day ${when}${isOver ? " over" : ""}`} aria-label={labelOf(date)}>
@@ -210,13 +213,13 @@ function DayColumn({ date, todos, when }: { date: LocalDate; todos: Todo[]; when
         <span className="weekday">{labelOf(date).slice(0, 3)}</span>
         <span className="date">{labelOf(date).slice(5)}</span>
       </h2>
-      <TodoList todos={todos} date={date} />
+      <TodoList todos={shown(todos, hideDone)} date={date} />
       <AddTodo date={date} column={todos} />
     </section>
   );
 }
 
-function Backlog({ todos }: { todos: Todo[] }) {
+function Backlog({ todos, hideDone }: { todos: Todo[]; hideDone: boolean }) {
   const { settings, update } = useSettings();
   const open = settings.backlogOpen;
   const setOpen = (backlogOpen: boolean) => update({ backlogOpen });
@@ -226,12 +229,12 @@ function Backlog({ todos }: { todos: Todo[] }) {
       <h2>
         <button type="button" className="backlog-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon className="chevron" d="M3.5 6 8 10.5 12.5 6" />
-          Backlog <span className="count">{todos.length || ""}</span>
+          Backlog <span className="count">{shown(todos, hideDone).length || ""}</span>
         </button>
       </h2>
       {open && (
         <div className="backlog-body">
-          <TodoList todos={todos} date={null} />
+          <TodoList todos={shown(todos, hideDone)} date={null} />
           <AddTodo date={null} column={todos} />
         </div>
       )}

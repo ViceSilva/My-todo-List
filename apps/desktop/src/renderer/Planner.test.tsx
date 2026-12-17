@@ -72,6 +72,23 @@ describe("Planner", () => {
     expect(bridge.toggleDone).toHaveBeenCalledWith(t.id);
   });
 
+  it("lists done todos last, and the toggle hides and shows them", async () => {
+    const bridge = fakeBridge([
+      todo({ title: "Done first", sort_key: "a0", done: true }),
+      todo({ title: "Open one", sort_key: "a1" }),
+      todo({ title: "Open two", sort_key: "a2" }),
+    ]);
+    render(<App api={bridge} />);
+    await screen.findByText("Open one");
+    expect(titlesIn(column("Tue, Dec 1"))).toEqual(["Open one", "Open two", "Done first"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide done" }));
+    expect(titlesIn(column("Tue, Dec 1"))).toEqual(["Open one", "Open two"]);
+    await vi.waitFor(() => expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ hideDone: true })));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show done" }));
+    expect(titlesIn(column("Tue, Dec 1"))).toEqual(["Open one", "Open two", "Done first"]);
+  });
   it("adds a todo at the end of a day's untimed todos, and at the end of the backlog", async () => {
     const bridge = fakeBridge([
       todo({ title: "Untimed", sort_key: "a1" }),

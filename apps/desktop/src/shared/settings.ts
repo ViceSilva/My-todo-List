@@ -10,10 +10,12 @@ export interface Settings {
   /** Category filter; null = all todos. */
   categoryId: string | null;
   backlogOpen: boolean;
+  /** Hide completed todos from the planner. */
+  hideDone: boolean;
   theme: Theme;
 }
 
-export const DEFAULT_SETTINGS: Settings = { view: "week", date: null, categoryId: null, backlogOpen: true, theme: "system" };
+export const DEFAULT_SETTINGS: Settings = { view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "system" };
 
 const VIEWS: readonly unknown[] = ["week", "workweek", "day"];
 const THEMES: readonly unknown[] = ["system", "light", "dark"];
@@ -28,6 +30,7 @@ export function readSettings(raw: unknown): Settings {
     date: isDate(r["date"]) ? r["date"] : d.date,
     categoryId: typeof r["categoryId"] === "string" ? r["categoryId"] : d.categoryId,
     backlogOpen: typeof r["backlogOpen"] === "boolean" ? r["backlogOpen"] : d.backlogOpen,
+    hideDone: typeof r["hideDone"] === "boolean" ? r["hideDone"] : d.hideDone,
     theme: THEMES.includes(r["theme"]) ? (r["theme"] as Theme) : d.theme,
   };
 }

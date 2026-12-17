@@ -18,3 +18,9 @@ export function chunkDays(view: View, date: LocalDate): LocalDate[] {
 export function stepChunk(view: View, date: LocalDate, dir: 1 | -1): LocalDate {
   return addDays(date, dir * (view === "day" ? 1 : 7));
 }
+
+/** A column as shown: completed todos last (order otherwise kept), or left out when `hideDone`. */
+export function shown<T extends { done: boolean }>(todos: T[], hideDone: boolean): T[] {
+  const open = todos.filter((t) => !t.done);
+  return hideDone ? open : [...open, ...todos.filter((t) => t.done)];
+}
