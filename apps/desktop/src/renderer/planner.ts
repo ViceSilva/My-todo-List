@@ -3,6 +3,9 @@ import { addDays, weekStart, type LocalDate } from "@todo/core";
 // Pure planner logic: which days a view shows. Column ordering and drops live in @todo/core.
 export { endKey, orderBacklog, orderDay, planDrop, type DropTarget } from "@todo/core";
 
+/** Droppable ids: one per todo (drop above it) and one per column (drop at its end). */
+export const ON_TODO = "todo:";
+
 import type { View } from "../shared/settings.ts";
 export type { View };
 

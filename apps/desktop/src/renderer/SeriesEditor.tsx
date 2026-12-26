@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { biweeklyAnchor, dayOfWeek, today, type LocalDate, type OverdueBehavior, type RuleType, type Series } from "@todo/core";
 import { useApi, useLiveQuery } from "./hooks.ts";
+import { useEscape } from "./useEscape.ts";
 
 // The series list and the editor for all five rule types (Tab 1.md > Recurring series).
 
@@ -96,15 +97,6 @@ export function describeRule(s: Pick<Series, "rule_type" | "weekdays" | "monthly
   }
 }
 
-function useEscape(onClose: () => void, enabled = true) {
-  useEffect(() => {
-    if (!enabled) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, enabled]);
-}
-
 /** Lists every series; opens the editor to create, edit or delete one. */
 export function SeriesManager({ onClose }: { onClose: () => void }) {
   const all = useLiveQuery((a) => a.series(), []) ?? [];
@@ -148,6 +140,7 @@ export function SeriesEditor({ series, onClose }: { series: Series | null; onClo
   const api = useApi();
   const categories = useLiveQuery((a) => a.categories(), []) ?? [];
   const [draft, setDraft] = useState(() => draftOf(series));
+  const [confirming, setConfirming] = useState(false);
   useEscape(onClose);
   const set =
     <K extends keyof Draft>(key: K, parse: (v: string) => Draft[K] = (v) => v as Draft[K]) =>
@@ -275,11 +268,17 @@ export function SeriesEditor({ series, onClose }: { series: Series | null; onClo
           </label>
         </div>
         <div className="actions">
-          {series && (
-            <button type="button" className="danger" onClick={remove}>
-              Delete series
-            </button>
-          )}
+          {/* A deleted series can't be brought back, so it asks twice. */}
+          {series &&
+            (confirming ? (
+              <button type="button" className="danger" onClick={remove}>
+                Yes, delete it
+              </button>
+            ) : (
+              <button type="button" className="danger" onClick={() => setConfirming(true)}>
+                Delete series
+              </button>
+            ))}
           <span className="spacer" />
           <button type="button" onClick={onClose}>
             Cancel

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { Category } from "@todo/core";
 import { useApi, useLiveQuery } from "./hooks.ts";
+import { usePlanner } from "./context.ts";
 
 // Create, rename, recolor and delete categories. Deleting one leaves its todos uncategorized.
 
@@ -58,6 +59,7 @@ export function CategoryManager({ onClose }: { onClose: () => void }) {
 
 function CategoryRow({ category }: { category: Category }) {
   const api = useApi();
+  const { history } = usePlanner();
   const [name, setName] = useState(category.name);
   useEffect(() => setName(category.name), [category.name]);
 
@@ -82,7 +84,7 @@ function CategoryRow({ category }: { category: Category }) {
         onBlur={saveName}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
       />
-      <button type="button" className="danger quiet" aria-label={`Delete ${category.name}`} onClick={() => void api.deleteCategory(category.id)}>
+      <button type="button" className="danger quiet" aria-label={`Delete ${category.name}`} onClick={() => void history.removeCategory(category)}>
         Delete
       </button>
     </li>

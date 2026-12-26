@@ -1,5 +1,8 @@
 import type { Category, Series, SyncEngine, Todo } from "@todo/core";
+import type { ExportFormat } from "../main/exportData.ts";
 import type { Settings } from "./settings.ts";
+
+export type { ExportFormat };
 
 type Arg<M extends keyof SyncEngine, I extends number = 0> = SyncEngine[M] extends (...a: infer A) => unknown ? A[I] : never;
 
@@ -24,6 +27,10 @@ export interface McpToken {
 export type NewMcpToken = McpToken & { token: string };
 export type TokenResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
+/** How sync is doing: changes still waiting to be sent, and whether the server last answered. */
+export type SyncStatus = { pending: number; online: boolean };
+export type ExportResult = { ok: true; path: string } | { ok: false; error: string | null };
+
 /**
  * Pushed from main to the UI: query again on `changed`; show sign-in on `signed-out`; tell the
  * user on `sync-rejected` (the server refused a change, which has been undone locally).
@@ -31,6 +38,7 @@ export type TokenResult<T> = { ok: true; value: T } | { ok: false; error: string
 export type DesktopEvent =
   | { kind: "changed"; source: "local" | "pull" }
   | { kind: "signed-out" }
+  | { kind: "status"; status: SyncStatus }
   | { kind: "sync-rejected"; message: string };
 
 export interface DesktopApi {
@@ -67,6 +75,16 @@ export interface DesktopApi {
   /** Push and pull now (rejects when offline). */
   sync(): Promise<void>;
 
+  syncStatus(): Promise<SyncStatus>;
+  /** Asks where to save, then writes the whole planner there. `error: null` = cancelled. */
+  exportData(format: ExportFormat): Promise<ExportResult>;
+  copyText(text: string): Promise<void>;
+  /** Opens an http(s) link in the default browser. */
+  openExternal(url: string): Promise<void>;
+  notify(title: string, body: string): Promise<void>;
+  /** Hides the quick-capture window. */
+  closeCapture(): Promise<void>;
+
   /** UI state from the local settings file (works signed out too). */
   loadSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
@@ -98,6 +116,12 @@ export const API_METHODS = [
   "setTokenExpiry",
   "deleteToken",
   "sync",
+  "syncStatus",
+  "exportData",
+  "copyText",
+  "openExternal",
+  "notify",
+  "closeCapture",
   "loadSettings",
   "saveSettings",
 ] as const satisfies readonly (keyof DesktopApi)[];

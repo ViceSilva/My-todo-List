@@ -1,12 +1,24 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { HttpError, LocalDateSchema, SyncEngine, httpTransport, type Op, type SocketLike } from "@todo/core";
+import { HttpError, LocalDateSchema, SyncEngine, httpTransport, today, type Op, type SocketLike, type Transport } from "@todo/core";
 import type { DesktopApi, DesktopEvent, McpToken, NewMcpToken, SessionInfo, SignInResult, TokenResult } from "../shared/api.ts";
-import { parseSettings, readSettings } from "../shared/settings.ts";
+import { parseSettings, readSettings, type Settings } from "../shared/settings.ts";
+import { exportText } from "./exportData.ts";
+import { createReminders } from "./reminders.ts";
 import type { SqliteStorage } from "./sqliteStorage.ts";
 
 // Main-process logic behind the UI's API: sign-in and the stored session, the sync engine's
 // lifetime, local queries and change events. Electron specifics (safeStorage, ipcMain,
 // the window) are injected so this runs under plain Node in tests.
+
+/** The bits of the operating system the API reaches for (Electron's in the app). */
+export interface Shell {
+  /** Where to save a file, or null if the user cancels. */
+  chooseSaveFile(suggestedName: string): Promise<string | null>;
+  copyText(text: string): void;
+  openExternal(url: string): Promise<void>;
+  notify(title: string, body: string): void;
+  closeCapture(): void;
+}
 
 /** Electron `safeStorage` (Windows DPAPI) or a stand-in. */
 export interface SecretBox {
@@ -29,6 +41,9 @@ export interface DesktopDeps {
   /** Opens `GET /sync/ws` with the bearer token. */
   openSocket: (url: string, token: string) => SocketLike;
   fetch?: typeof fetch;
+  shell?: Shell;
+  /** Called when the UI saves its settings (main applies the ones that are its job). */
+  onSettings?: (settings: Settings) => void;
   /** Shown in the server's session list. */
   deviceName?: string;
 }
@@ -48,10 +63,36 @@ export function createDesktop(deps: DesktopDeps) {
   let engine: SyncEngine | null = null;
   let unsubscribe: (() => void) | null = null;
 
+  let online = true;
+  const syncStatus = async () => ({
+    pending: engine ? (await deps.storage.transaction((tx) => tx.outbox())).length : 0,
+    online,
+  });
+  let lastStatus = "";
+  /** Tells the UI when the status changed. */
+  const reportStatus = () => {
+    void syncStatus().then(
+      (status) => {
+        const key = JSON.stringify(status);
+        if (key === lastStatus) return;
+        lastStatus = key;
+        deps.emit({ kind: "status", status });
+      },
+      () => {}, // the database is closing
+    );
+  };
+  const setOnline = (next: boolean) => {
+    online = next;
+    reportStatus();
+  };
+
   const startEngine = (s: Session) => {
     session = s;
-    engine = new SyncEngine({ storage: deps.storage, transport: httpTransport({ baseUrl: s.serverUrl, token: s.token, fetch: doFetch }) });
-    const offChange = engine.onChange((e) => deps.emit({ kind: "changed", source: e.source }));
+    engine = new SyncEngine({ storage: deps.storage, transport: watched(httpTransport({ baseUrl: s.serverUrl, token: s.token, fetch: doFetch })) });
+    const offChange = engine.onChange((e) => {
+      deps.emit({ kind: "changed", source: e.source });
+      reportStatus();
+    });
     const offRejected = engine.onRejected(({ op, reason }) => {
       console.warn("sync: server rejected op", op.op_id, op.entity, op.kind, op.id, reason);
       deps.emit({ kind: "sync-rejected", message: rejectedMessage(op, reason) });
@@ -61,6 +102,22 @@ export function createDesktop(deps: DesktopDeps) {
     wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
     engine.start({ openSocket: () => deps.openSocket(wsUrl.href, s.token), onError: onSyncError });
   };
+
+  /** Notes whether each request reached the server. */
+  function watched(t: Transport): Transport {
+    const note = async <T>(request: Promise<T>): Promise<T> => {
+      try {
+        const result = await request;
+        // After the engine has removed what was sent from the outbox.
+        setTimeout(() => setOnline(true), 0);
+        return result;
+      } catch (err) {
+        setOnline(err instanceof HttpError);
+        throw err;
+      }
+    };
+    return { push: (ops, deviceId) => note(t.push(ops, deviceId)), pull: (since) => note(t.pull(since)) };
+  }
 
   const stopEngine = () => {
     engine?.stop();
@@ -156,6 +213,24 @@ export function createDesktop(deps: DesktopDeps) {
     return { ok: true, value: (res.status === 204 ? null : await res.json()) as T };
   }
 
+  const requireShell = () => {
+    if (!deps.shell) throw new Error("Not available here.");
+    return deps.shell;
+  };
+
+  const tickReminders = createReminders({
+    todayTodos: (date) => deps.storage.todosBetween(date, date),
+    notify: (title, body) => deps.shell?.notify(title, body),
+  });
+
+  const loadSettings = (): Settings => {
+    try {
+      return readSettings(JSON.parse(readFileSync(deps.settingsFile, "utf8")));
+    } catch {
+      return readSettings({});
+    }
+  };
+
   const api: DesktopApi = {
     async session(): Promise<SessionInfo> {
       return session ? { signedIn: true, serverUrl: session.serverUrl, email: session.email } : { signedIn: false };
@@ -225,20 +300,61 @@ export function createDesktop(deps: DesktopDeps) {
       }
     },
 
-    async loadSettings() {
+    syncStatus,
+
+    async exportData(format) {
+      if (format !== "json" && format !== "markdown") throw new TypeError("unknown format");
+      const extension = format === "json" ? "json" : "md";
+      const path = await requireShell().chooseSaveFile(`todo-${today(new Date())}.${extension}`);
+      if (!path) return { ok: false, error: null };
+      const [dated, undated, categories, series] = await Promise.all([
+        deps.storage.todosBetween("0001-01-01", "9999-12-31"),
+        deps.storage.backlog(),
+        deps.storage.categories(),
+        deps.storage.series(),
+      ]);
       try {
-        return readSettings(JSON.parse(readFileSync(deps.settingsFile, "utf8")));
-      } catch {
-        return readSettings({});
+        writeFileSync(path, exportText(format, { todos: [...dated, ...undated], categories, series }, new Date()));
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
+      return { ok: true, path };
     },
+
+    async copyText(text) {
+      if (typeof text !== "string") throw new TypeError("text must be a string");
+      requireShell().copyText(text);
+    },
+
+    async openExternal(link) {
+      const target = new URL(link);
+      if (target.protocol !== "http:" && target.protocol !== "https:") throw new Error("Only web links can be opened.");
+      await requireShell().openExternal(target.href);
+    },
+
+    async notify(title, body) {
+      requireShell().notify(String(title), String(body));
+    },
+
+    async closeCapture() {
+      requireShell().closeCapture();
+    },
+
+    loadSettings: async () => loadSettings(),
     async saveSettings(settings) {
-      writeFileSync(deps.settingsFile, JSON.stringify(parseSettings(settings)));
+      const valid = parseSettings(settings);
+      writeFileSync(deps.settingsFile, JSON.stringify(valid));
+      deps.onSettings?.(valid);
     },
   };
 
   return {
     api,
+    settings: loadSettings,
+    /** Call every half minute or so; sends reminders when they are switched on. */
+    async tick() {
+      if (session && loadSettings().reminders) await tickReminders();
+    },
     /** Call when the window regains focus. */
     focus: () => engine?.focus(),
     close: stopEngine,

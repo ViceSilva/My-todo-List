@@ -9,6 +9,21 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: "Ctrl + ]", action: "Forward one week, in any view" },
   { keys: "Ctrl + Shift + H", action: "Jump back to the chunk containing today" },
   { keys: "Ctrl + Shift + ?", action: "Show this help panel" },
+  { keys: "Ctrl + K", action: "Search and commands (also / and Ctrl + Shift + F)" },
+  { keys: "Ctrl + Z", action: "Undo" },
+  { keys: "Ctrl + Shift + Z", action: "Redo" },
+  { keys: "N", action: "New todo (today)" },
+  { keys: "1 / 2 / 3", action: "Week, workweek, day" },
+  { keys: "G", action: "Go to a date" },
+  { keys: "R", action: "Week review" },
+  { keys: "Arrows / H J K L", action: "Move between todos" },
+  { keys: "Space", action: "Done or not done" },
+  { keys: "Enter / E", action: "Edit" },
+  { keys: "Shift + Arrows", action: "Move the todo to another day or position" },
+  { keys: "T / M / B", action: "Send to today, tomorrow, backlog" },
+  { keys: "D", action: "Duplicate" },
+  { keys: "F", action: "Focus timer" },
+  { keys: "Del", action: "Delete (Ctrl + Z brings it back)" },
 ];
 
 type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">;

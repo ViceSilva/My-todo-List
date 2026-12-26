@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Op, PullResponse, SocketLike, Todo } from "@todo/core";
 import type { DesktopEvent } from "../shared/api.ts";
+import { DEFAULT_SETTINGS } from "../shared/settings.ts";
 import { createDesktop, type SecretBox } from "./desktop.ts";
 import { SqliteStorage } from "./sqliteStorage.ts";
 
@@ -71,6 +72,9 @@ function fakeServer(opts: { password?: string } = {}) {
     setRejecting: (v: boolean) => (rejecting = v),
   };
 }
+
+const EXTRA = (({ accent, density, ruledLines, reminders, quickCapture, closeToTray, startWithWindows }) =>
+  ({ accent, density, ruledLines, reminders, quickCapture, closeToTray, startWithWindows }))(DEFAULT_SETTINGS);
 
 /** Reversible stand-in for Electron's safeStorage. */
 const secrets: SecretBox = {
@@ -337,9 +341,9 @@ describe("UI settings", () => {
   it("starts with defaults and keeps saved settings across restarts, signed in or not", async () => {
     const dir = mkdtempSync(join(tmpdir(), "todo-desktop-"));
     const first = setup(fakeServer(), dir);
-    expect(await first.api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "system" });
+    expect(await first.api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "system", ...EXTRA });
 
-    const saved = { view: "day", date: "2026-12-03", categoryId: "c1", backlogOpen: false, hideDone: true, theme: "dark" } as const;
+    const saved = { view: "day", date: "2026-12-03", categoryId: "c1", backlogOpen: false, hideDone: true, theme: "dark", ...EXTRA, accent: "blue" } as const;
     await first.api.saveSettings(saved);
     first.desktop.close();
 
@@ -353,7 +357,7 @@ describe("UI settings", () => {
     expect((await api.loadSettings()).view).toBe("week");
 
     writeFileSync(join(dir, "settings.json"), JSON.stringify({ view: "month", date: "soon", categoryId: 7, backlogOpen: "no", theme: "light" }));
-    expect(await api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "light" });
+    expect(await api.loadSettings()).toEqual({ view: "week", date: null, categoryId: null, backlogOpen: true, hideDone: false, theme: "light", ...EXTRA });
     await expect(api.saveSettings({ view: "month" } as never)).rejects.toThrow();
   });
 });

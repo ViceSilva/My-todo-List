@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
+import { SHORTCUTS } from "./shortcuts.ts";
 import { fakeBridge, series, todo } from "./testBridge.ts";
 
 // Settings, shortcuts, categories and series against a fake bridge. "Today" is Tue 2026-12-01.
@@ -183,6 +184,7 @@ describe("series", () => {
 
     fireEvent.click(within(screen.getByRole("dialog", { name: "Series" })).getByRole("button", { name: "Edit Gym" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Edit series" })).getByRole("button", { name: "Delete series" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, delete it" }));
     await vi.waitFor(() => expect(bridge.deleteSeries).toHaveBeenCalledWith(gym.id));
     await vi.waitFor(() => expect(within(screen.getByRole("dialog", { name: "Series" })).queryByText("Gym")).toBeNull());
   });
@@ -294,7 +296,7 @@ describe("keyboard shortcuts", () => {
     press("?", { ctrlKey: true, shiftKey: true });
     const help = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
     expect(within(help).getByText("Jump back to the chunk containing today")).toBeTruthy();
-    expect(within(help).getAllByRole("row")).toHaveLength(6);
+    expect(within(help).getAllByRole("row")).toHaveLength(SHORTCUTS.length);
     press("Escape");
     expect(screen.queryByRole("dialog")).toBeNull();
 

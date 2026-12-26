@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { OverdueBehavior, Todo } from "@todo/core";
-import { useApi, useLiveQuery } from "./hooks.ts";
+import { useLiveQuery } from "./hooks.ts";
+import { usePlanner } from "./context.ts";
 
 type Draft = {
   title: string;
+  date: string;
   description: string;
   start_time: string;
   duration_min: string;
@@ -13,6 +15,7 @@ type Draft = {
 
 const draftOf = (t: Todo): Draft => ({
   title: t.title,
+  date: t.date ?? "",
   description: t.description ?? "",
   start_time: t.start_time ?? "",
   duration_min: t.duration_min?.toString() ?? "",
@@ -25,6 +28,7 @@ function fieldsOf(d: Draft) {
   const minutes = Number.parseInt(d.duration_min, 10);
   return {
     title: d.title.trim(),
+    date: d.date || null,
     description: d.description.trim() || null,
     start_time: d.start_time || null,
     duration_min: minutes > 0 ? minutes : null,
@@ -39,7 +43,7 @@ function fieldsOf(d: Draft) {
  * the series and are read-only here.
  */
 export function TodoEditor({ todo, onClose }: { todo: Todo; onClose: () => void }) {
-  const api = useApi();
+  const { history } = usePlanner();
   const categories = useLiveQuery((a) => a.categories(), []) ?? [];
   const [draft, setDraft] = useState(() => draftOf(todo));
   const isInstance = todo.series_id !== null;
@@ -57,23 +61,34 @@ export function TodoEditor({ todo, onClose }: { todo: Todo; onClose: () => void 
     const after = fieldsOf(draft);
     const changed = Object.fromEntries(Object.entries(after).filter(([k, v]) => v !== before[k as keyof typeof before]));
     if (isInstance) delete changed.title;
-    if (Object.keys(changed).length > 0) void api.editTodo(todo.id, changed);
+    if (Object.keys(changed).length > 0) void history.edit(todo, changed);
     onClose();
   }
 
   function remove() {
-    void api.deleteTodo(todo.id);
+    void history.remove([todo]);
     onClose();
   }
 
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="editor" role="dialog" aria-modal="true" aria-label="Edit todo" onSubmit={save}>
+      <form
+        className="editor"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Edit todo"
+        onSubmit={save}
+        onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && (e.preventDefault(), e.currentTarget.requestSubmit())}
+      >
         <label className="field">
           Title
           <input value={draft.title} onChange={set("title")} readOnly={isInstance} required autoFocus={!isInstance} />
         </label>
         {isInstance && <p className="hint">The title comes from the series.</p>}
+        <label className="field">
+          Date (empty = backlog)
+          <input type="date" value={draft.date} onChange={set("date")} />
+        </label>
         <label className="field">
           Description
           <textarea rows={3} value={draft.description} onChange={set("description")} />

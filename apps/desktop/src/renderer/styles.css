@@ -283,11 +283,30 @@ button.quiet:hover:not(:disabled) {
 }
 
 .range {
+  display: flex;
   flex: 1;
-  margin-left: 8px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: 4px;
+}
+
+.toolbar .range-button {
+  overflow: hidden;
   color: var(--text);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.toolbar .today-button {
+  padding: 2px 10px;
+  border-radius: 999px;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: transparent;
+  font-size: 12px;
 }
 
 .views {
@@ -953,4 +972,670 @@ kbd {
 
 .token-created .actions {
   margin-top: 0;
+}
+
+/* ---- Accents ----------------------------------------------------------------- */
+
+:root[data-accent="blue"],
+.swatch.blue {
+  --accent: light-dark(#2563c9, #6ea4ff);
+  --accent-hover: light-dark(#1d52aa, #8db8ff);
+}
+:root[data-accent="green"],
+.swatch.green {
+  --accent: light-dark(#1b7f4b, #54c98a);
+  --accent-hover: light-dark(#14663b, #74d8a2);
+}
+:root[data-accent="violet"],
+.swatch.violet {
+  --accent: light-dark(#7444c4, #b493ff);
+  --accent-hover: light-dark(#5f35a6, #c7adff);
+}
+:root[data-accent="amber"],
+.swatch.amber {
+  --accent: light-dark(#a35f00, #f0ad46);
+  --accent-hover: light-dark(#854d00, #f6c06d);
+}
+:root[data-accent="graphite"],
+.swatch.graphite {
+  --accent: light-dark(#3f4149, #b9bbc4);
+  --accent-hover: light-dark(#292a30, #d3d4da);
+}
+.swatch.red {
+  --accent: light-dark(#d2363c, #ff6b6f);
+}
+/* Derived colors are re-resolved against the chosen accent. */
+:root {
+  --row: 34px;
+}
+:root[data-density="compact"] {
+  --row: 28px;
+  font-size: 13px;
+}
+:root[data-density="compact"] .todo-title,
+:root[data-density="compact"] .add-todo input {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* ---- Columns ----------------------------------------------------------------- */
+
+.day h2 {
+  position: relative;
+  cursor: pointer;
+}
+
+/* Progress through the day fills the line under its name. */
+.day h2::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -2px;
+  width: calc(var(--progress, 0) * 100%);
+  height: 2px;
+  background: var(--accent);
+  transition: width 300ms ease;
+}
+
+.day.past h2::after {
+  background: var(--done);
+}
+
+.day .planned {
+  color: var(--muted);
+}
+
+.day .lines {
+  flex: 1 0 24px;
+  cursor: text;
+}
+
+:root[data-lines="ruled"] .day .lines {
+  background: repeating-linear-gradient(to bottom, transparent 0 calc(var(--row) - 1px), var(--line) calc(var(--row) - 1px) var(--row));
+}
+
+.day > .todos,
+.day > .add-todo,
+.day > h2 {
+  flex: none;
+}
+
+.all-done {
+  margin: 10px 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  animation: rise 400ms ease;
+}
+
+/* ---- Todo details ------------------------------------------------------------ */
+
+.todo {
+  animation: rise 160ms ease;
+}
+
+.todo:focus-within {
+  background: var(--hover);
+}
+
+.todo-title .text {
+  text-decoration-thickness: 1px;
+}
+
+.todo.done .todo-title .text {
+  animation: fade 300ms ease;
+}
+
+.todo .meta {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--row);
+  padding-right: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.todo .meta svg.icon {
+  width: 12px;
+  height: 12px;
+}
+
+.todo-side {
+  flex: none;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* A link stays visible; the edit button waits for the pointer or keyboard. */
+.todo-link {
+  width: 20px;
+}
+
+.todo:focus-within .todo-edit {
+  opacity: 1;
+}
+
+.todo-link:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--press);
+}
+
+.todo.heading .todo-title {
+  padding-top: 14px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.todo.divider {
+  border-bottom-color: transparent;
+}
+
+.todo-title .rule {
+  display: block;
+  height: 1px;
+  margin: 9px 0;
+  background: var(--faint);
+}
+
+.todo.now .todo-title,
+.todo.next .todo-title {
+  position: relative;
+}
+
+.todo.now .todo-title time {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.todo.next .todo-title time {
+  color: var(--accent);
+}
+
+.quick-hint {
+  margin: 0;
+  padding: 2px 4px 4px 9px;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+/* ---- Menu -------------------------------------------------------------------- */
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  min-width: 208px;
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  animation: fade 90ms ease;
+}
+
+.menu > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 10px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.menu > button:focus-visible,
+.menu > button:hover:not(:disabled) {
+  outline: none;
+  background: var(--hover);
+}
+
+.menu .danger-item {
+  color: var(--danger);
+}
+
+.menu kbd {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.menu-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 200px;
+  padding: 4px 10px;
+}
+
+.menu-colors button {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--field-border);
+  border-radius: 50%;
+}
+
+.menu-colors button[aria-checked="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+/* ---- Palette, calendar, review, settings ------------------------------------- */
+
+.scrim.top {
+  align-items: start;
+  padding-top: 10vh;
+}
+
+.editor.palette {
+  width: min(560px, 100%);
+  max-height: 70vh;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+}
+
+.editor.palette input {
+  min-height: 40px;
+  font-size: 15px;
+}
+
+.editor.palette ul {
+  display: block;
+  overflow-y: auto;
+}
+
+.palette li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.palette li.first:not(:first-child) {
+  margin-top: 9px;
+}
+
+.palette li[aria-selected="true"] {
+  background: var(--press);
+}
+
+.palette li .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.palette li.done .label {
+  color: var(--done);
+  text-decoration: line-through;
+}
+
+.palette li .detail,
+.muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.editor.calendar {
+  width: 300px;
+  gap: 10px;
+  padding: 14px;
+}
+
+.calendar header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.calendar header h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.month {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.month .head {
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.month button {
+  position: relative;
+  height: 34px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  font-size: 13px;
+}
+
+.month button.outside {
+  color: var(--done);
+}
+
+.month button.today {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.month button.selected {
+  border-color: var(--accent);
+}
+
+.month button.busy::after {
+  content: "";
+  position: absolute;
+  left: calc(50% - 2px);
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.editor.review {
+  width: min(500px, 100%);
+}
+
+.review .actions button {
+  white-space: nowrap;
+}
+
+.review .big {
+  margin: 0;
+}
+
+.review .big strong {
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 10px;
+  text-align: center;
+}
+
+.bars div {
+  display: grid;
+  grid-template-rows: 72px auto;
+  justify-items: center;
+  align-items: end;
+  gap: 4px;
+}
+
+.bars .bar {
+  width: 18px;
+  height: max(3px, calc(var(--total) * 100%));
+  border-radius: 3px;
+  background: linear-gradient(to top, var(--accent) calc(var(--done) * 100%), var(--press) calc(var(--done) * 100%));
+}
+
+.review-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.review-row .grow {
+  flex: 1;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.editor fieldset.swatches {
+  display: flex;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.swatches legend {
+  padding: 0 0 6px;
+}
+
+.editor .swatches input,
+.editor .toggle input {
+  width: auto;
+  min-height: 0;
+  margin: 0;
+}
+
+.swatches label {
+  position: relative;
+  cursor: pointer;
+}
+
+.editor .swatches input {
+  position: absolute;
+  opacity: 0;
+}
+
+.swatch {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.swatches input:checked + .swatch {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.swatches input:focus-visible + .swatch {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.toggle input {
+  margin-top: 3px !important;
+}
+
+.toggle .detail {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.backup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.backup .muted {
+  flex: 1;
+}
+
+.help {
+  width: min(520px, 100%);
+}
+
+/* ---- Toast, focus timer, sync, capture --------------------------------------- */
+
+.toast-region {
+  position: fixed;
+  left: 16px;
+  bottom: 14px;
+  z-index: 15;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 7px 8px 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  animation: rise 160ms ease;
+}
+
+.toast button {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.focus-timer {
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 6px 8px 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  animation: rise 200ms ease;
+}
+
+.focus-timer .clock {
+  color: var(--accent);
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-timer .what {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin: 0 4px;
+}
+
+.focus-timer button {
+  white-space: nowrap;
+}
+
+.focus-timer.over {
+  border-color: var(--accent);
+}
+
+button.sync-badge {
+  margin-right: 8px;
+  color: var(--danger);
+}
+
+.capture {
+  height: 100vh;
+  padding: 16px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.capture input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  font-size: 17px;
+}
+
+.capture .hint {
+  margin: 8px 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.capture .quick-hint {
+  padding: 6px 2px 0;
+}
+
+/* Narrow windows keep the columns and drop the chrome. */
+@media (max-width: 900px) {
+  .toolbar .views button {
+    padding: 5px 6px;
+    letter-spacing: 0;
+  }
+  .toolbar > button.quiet:not(.help-button) {
+    display: none;
+  }
+  .days {
+    gap: 0 6px;
+  }
+  .days .todo .meta {
+    display: none;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+  }
 }
