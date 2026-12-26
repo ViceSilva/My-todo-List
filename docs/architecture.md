@@ -24,7 +24,7 @@ TypeScript runs everywhere, so the client, the server and the future Android app
 | Real-time | WebSocket (`@fastify/websocket`) | The server notifies clients the moment anything changes |
 | Scheduler | In-process cron set to `America/Santiago` | Only one server, so no job queue is needed |
 | Dates | date-fns + date-fns-tz | Chile observes daylight saving time, so "today" must come from the time zone database, not a fixed UTC−3 offset |
-| Android (later) | React Native (Expo) + expo-sqlite | Reuses `packages/core` as is |
+| Android | React Native (Expo) + expo-sqlite | Reuses `packages/core` as is |
 
 **Alternatives considered:** Firebase, Supabase and off-the-shelf sync engines (Replicache, PowerSync) all handle real-time sync. None of them supports the custom rules (delete wins, done wins, then a field-by-field merge) without workarounds, and the server-side jobs would live in a separate place. A small custom protocol is simpler for a single user. For the desktop shell, Tauri is a lighter option than Electron, but it puts the local database behind a Rust layer. Electron keeps everything in TypeScript.
 
@@ -134,7 +134,7 @@ The UI only reads from the local database and only writes through the sync engin
 - In the backlog, every todo is sorted by `sort_key` and is draggable; `start_time` is ignored there.
 - Series creates, edits and deletes go through the outbox like any other change, so they work offline. The client shows the series change at once; the instances it adds, moves or removes arrive with the next pull.
 
-**Android (later):** an Expo app with only the day view. It uses the same `packages/core` sync engine with an expo-sqlite storage adapter. Nothing on the server changes. Its session token lives in Android secure storage.
+**Android (`apps/mobile`):** an Expo app with only the day view (the shown day plus the backlog). It uses the same `packages/core` sync engine with an expo-sqlite storage adapter. Nothing on the server changes. Its session token lives in Android secure storage (expo-secure-store) and its UI settings in expo-sqlite's key-value store. Moving a todo to another day and reordering it are done from the editor (day field, up/down), not by drag and drop.
 
 **MCP server (`apps/mcp`):** lets Claude use the planner through the same actions as the desktop app (todos, categories, series, moves and done state). It is another device with its own session (`Claude (MCP)`, revocable like any other), but online-only: it keeps no local database or outbox. Each tool call pulls first, builds its op on the fresh `version`, pushes and waits for the result, so a rejected or dropped change comes back to Claude as a tool error instead of being undone later. Column order and drop placement come from the same `packages/core` planner functions the desktop uses. Its device id is generated per process.
 
@@ -146,7 +146,7 @@ Accounts are created from the desktop sign-in screen (`POST /auth/register`) or 
 
 - **Passwords:** hashed with Argon2id.
 - **Sessions:** login returns a random 256-bit session token. Only its hash is stored in `sessions`.
-- **Token delivery:** the desktop app stores the token encrypted with Electron `safeStorage` (Windows DPAPI) and sends it as a bearer header. Android will do the same with its own secure storage.
+- **Token delivery:** the desktop app stores the token encrypted with Electron `safeStorage` (Windows DPAPI) and sends it as a bearer header. Android does the same with expo-secure-store (Android Keystore).
 - **Session lifetime:** sessions are long-lived so offline devices stay signed in, and they can be revoked per device. Every HTTP and WebSocket request checks the session.
 - **MCP tokens:** created, re-dated and deleted from the desktop app (`/auth/tokens`). They are `sessions` rows with `kind = 'mcp'`: a name, a fixed expiry (end of a chosen Chile day, at most 365 days out) that use never slides, and no right to manage sessions or tokens, so a leaked one can't extend itself or mint another.
 - **Login protection:** login is rate-limited, and failures get a generic error.

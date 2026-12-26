@@ -11,6 +11,28 @@ apps/mcp        MCP server (stdio) so Claude can read and change the planner lik
 deploy/         production docker compose: Postgres, server, Caddy (HTTPS + HSTS), nightly pg_dump
 ```
 
+## Using the app
+
+**Quick add.** Add marks while typing a todo; anything that isn't a mark stays in the title.
+
+| Mark | Sets | Examples |
+| ---- | ---- | -------- |
+| `@` | start time | `@15:30`, `@7`, `@5pm` |
+| `~` | duration | `~45m`, `~1h30` |
+| `#` | category (the start of its name is enough) | `#work` |
+| `>` | day | `>fri`, `>mañana`, `>+3`, `>+2w`, `>next`, `>25/12`, `>backlog` |
+
+`Gym @7:30 ~1h #health >fri` does all four. Pasting several lines adds one todo per line. A todo written as
+`# Morning` is a section heading and `---` is a divider. `Ctrl+Alt+Space` opens a quick-add box over any program
+while the app is running.
+
+**Around the week.** `Ctrl+K` searches every todo, jumps to a date or runs a command. Right-click a todo or a day
+for its actions. `Ctrl+Z` undoes. There is also a month calendar (`G`), a week review you can copy as text (`R`) and
+a 25-minute focus timer (`F`). Press `Ctrl+Shift+?` for every shortcut.
+
+**Settings** (top bar): accent color, spacing, ruled lines, reminders when a timed todo starts, the global quick-add
+key, keep running in the tray, start with Windows, and a Markdown or JSON backup.
+
 ## Develop
 
 Needs Node 24+ (the server and scripts run `.ts` files directly), pnpm 10 and Docker. Windows for the desktop installer.
@@ -38,6 +60,18 @@ The desktop app's `better-sqlite3` needs a build for Electron's ABI. `dev`, `bui
 binary into `apps/desktop/native/electron/` first (`pnpm --filter desktop native` does just that step), while
 `node_modules` keeps the Node build for the tests. If `node_modules/electron/dist` is missing after install, run
 `node node_modules/electron/install.js` in `apps/desktop`.
+
+## Android
+
+`apps/mobile` is an Expo (React Native) app with the day view only: the same todos, backlog, categories, series, filter,
+hide-done, theme, offline sync and MCP tokens as the desktop, on the shared `packages/core` sync engine. It signs in to
+`https://vice.rat00lis.com` unless `EXPO_PUBLIC_SERVER_URL` says otherwise.
+
+```sh
+pnpm dev:mobile                                  # Metro; open on a phone with a dev build or on an emulator
+pnpm --filter @todo/mobile exec expo run:android # local debug build (needs the Android SDK from Android Studio, and a JDK)
+pnpm --filter @todo/mobile exec eas build -p android --profile preview   # installable APK built in Expo's cloud
+```
 
 ## Test
 

@@ -6,11 +6,11 @@
 
 web
 
-The v1 client is a Windows desktop app (Electron + React), so its UI is a web renderer. An Android app (Expo, day view only) is planned for later and does not exist yet. Switch this to `adaptive` when Android design work starts.
+The v1 client is a Windows desktop app (Electron + React), so its UI is a web renderer. The Android app (`apps/mobile`, Expo, day view only) carries the same look in React Native. Switch this to `adaptive` when Android design work gets its own pass.
 
 ## Users
 
-One user: the owner. They plan their own week across days and a backlog, on a Windows desktop now and on an Android phone later. There is no sharing, no team and no second account.
+One user: the owner. They plan their own week across days and a backlog, on a Windows desktop now and on an Android phone. There is no sharing, no team and no second account.
 
 ## Product Purpose
 
@@ -24,19 +24,20 @@ A single-person planner built around a week of side-by-side day columns, the way
 
 - Used throughout the day on a Windows desktop: glancing at the week, adding todos, ticking them done, and dragging them between days and the backlog.
 - Views: Week (Mon–Sun), Workweek (Mon–Fri) and Day. Arrows move one chunk at a time; weeks start on Monday.
-- Keyboard shortcuts are copied from TeuxDeux and work when no text field is focused: `[` `]`, `Ctrl+[` `Ctrl+]`, `Ctrl+Shift+H`, `Ctrl+Shift+?`.
+- Keyboard shortcuts work when no text field is focused: TeuxDeux's (`[` `]`, `Ctrl+[` `Ctrl+]`, `Ctrl+Shift+H`, `Ctrl+Shift+?`), plus keys to walk, move, complete and search todos (listed in the in-app help).
 - All dates follow Chile time (America/Santiago). Rollover runs shortly after midnight, and the client never runs rollover or series generation itself.
 - Source documents: spec `Tab 1.md`, `docs/architecture.md`, vocabulary `GLOSSARY.md`, decisions `docs/adr/`.
 
 ## Capabilities and Constraints
 
-- **Todos:** title, optional description, start time, duration and one category, plus an overdue behavior (Move forward or Stay) and a done state. Clicking a todo toggles done.
+- **Todos:** title, optional description, start time, duration and one category, plus an overdue behavior (Move forward or Stay) and a done state. Clicking a todo toggles done. A todo starting with `#` is a section heading; `---` is a divider.
 - **Ordering:** untimed todos come first in manual drag order, then timed todos sorted by start time. Timed todos can't be dragged within a day. In the backlog everything follows manual order.
 - **Categories:** color-coded; a filter applies to every view and the backlog. Deleting a category leaves its todos uncategorized.
 - **Series:** five rules (daily, workdays, chosen weekdays, biweekly, monthly). The title belongs to the series; other fields can be overridden per instance.
 - **Light and dark mode** are required. The theme follows the OS unless the user picks one.
 - **Terminology is fixed by `GLOSSARY.md`.** Use Todo (not task), Backlog (not inbox), Done (not completed), Series and Instance (not recurring todo or occurrence), and Category (not tag).
-- **Out of scope for v1:** reminders and notifications, undo, search, time zones beyond Chile, multiple backlogs, sharing, and date-picker navigation.
+- **Desktop helpers:** undo and redo, search and commands, quick-add marks (`@time`, `~duration`, `#category`, `>day`), a global quick-add box, optional start-time reminders, a month calendar, a week review, a focus timer and Markdown/JSON backup. They run in the desktop client only; the server and sync rules are unchanged.
+- **Out of scope:** time zones beyond Chile, multiple backlogs and sharing.
 
 ## Brand Commitments
 
