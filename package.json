@@ -6,7 +6,8 @@
     "test": "pnpm -r --workspace-concurrency=1 --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
     "dev:server": "pnpm --filter @todo/server dev",
-    "dev:desktop": "pnpm --filter @todo/desktop dev"
+    "dev:desktop": "pnpm --filter @todo/desktop dev",
+    "dev:mobile": "pnpm --filter @todo/mobile start"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

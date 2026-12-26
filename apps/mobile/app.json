@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "Todo",
+    "slug": "todo",
+    "scheme": "todo",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "android": {
+      "package": "app.todo.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#d2363c",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "softwareKeyboardLayoutMode": "resize",
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": ["expo-sqlite", "expo-secure-store", "@react-native-community/datetimepicker"]
+  }
+}
