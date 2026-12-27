@@ -29,6 +29,8 @@ import { Calendar } from "./Calendar.tsx";
 import { Review } from "./Review.tsx";
 import { FocusTimer } from "./FocusTimer.tsx";
 import { Toast } from "./Toast.tsx";
+import { ViewBar, ViewEditor } from "./Views.tsx";
+import type { SavedView } from "../shared/settings.ts";
 import { ShortcutsHelp } from "./ShortcutsHelp.tsx";
 import { CategoryManager } from "./CategoryManager.tsx";
 import { SeriesEditor, SeriesManager } from "./SeriesEditor.tsx";
@@ -72,10 +74,11 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
   // The chunk holding today is remembered as "today", so it doesn't go stale by next week.
   const setAnchor = (date: LocalDate) => update({ date: chunkDays(view, date).includes(now) && (view !== "day" || date === now) ? null : date });
   const categories = useLiveQuery((a) => a.categories(), []);
-  // A saved filter on a category that has since been deleted shows everything.
-  const filter = settings.categoryId !== null && (categories === undefined || categories.some((c) => c.id === settings.categoryId)) ? settings.categoryId : undefined;
-  const todos = useLiveQuery((a) => a.todosBetween(from, to, filter), [from, to, filter]) ?? [];
-  const backlog = orderBacklog(useLiveQuery((a) => a.backlog(filter), [filter]) ?? []);
+  // The picked view; one that no longer exists shows everything.
+  const picked = settings.views.find((v) => v.id === settings.viewId);
+  const inView = (t: { category_id?: string | null }) => !picked || (t.category_id ? picked.categoryIds.includes(t.category_id) : picked.uncategorized);
+  const todos = (useLiveQuery((a) => a.todosBetween(from, to), [from, to]) ?? []).filter(inView);
+  const backlog = orderBacklog((useLiveQuery((a) => a.backlog(), []) ?? []).filter(inView));
   const colors = new Map((categories ?? []).map((c) => [c.id, c.color]));
   const unit = view === "day" ? "day" : "week";
 
@@ -89,6 +92,8 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
   const closePanel = useCallback(() => setPanel(null), []);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const [viewDraft, setViewDraft] = useState<SavedView | "new" | null>(null);
+  const closeViewDraft = useCallback(() => setViewDraft(null), []);
   const [focused, setFocused] = useState<Todo | null>(null);
   const stopFocus = useCallback(() => setFocused(null), []);
   // A small move threshold keeps plain clicks (toggle done) working.
@@ -123,7 +128,7 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
   const run = (what: string, work: Promise<unknown>) => void work.then(() => setProblem(null), failed(what));
 
   const columnOf = (date: LocalDate | null) => (date === null ? backlog : todos.filter((t) => t.date === date));
-  /** The whole column, including what the filter hides, so new sort keys land at its true end. */
+  /** The whole column, including what the view hides, so new sort keys land at its true end. */
   const fullColumn = (date: LocalDate | null) => (date === null ? api.backlog() : api.todosBetween(date, date));
 
   // One at a time, so two quick additions never compute the same sort key.
@@ -138,12 +143,14 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
         const last = keys.get(target);
         const sort_key = last === undefined ? endKey(await fullColumn(target), target !== null) : keyAfter(last);
         keys.set(target, sort_key);
-        // Under a filter a new todo takes that category, or it would vanish as soon as it was added.
-        const category_id = q.category_id ?? filter;
+        // In a view without uncategorized todos a new one takes the first category, or it would vanish.
+        const category_id = q.category_id ?? (picked?.uncategorized ? undefined : picked?.categoryIds.find((id) => categories?.some((c) => c.id === id)));
         list.push({ ...q, date: target, sort_key, ...(category_id !== undefined ? { category_id } : {}) });
       }
       const elsewhere = list.length === 1 && list[0]!.date !== date ? list[0]!.date : undefined;
-      await history.create(list, elsewhere === undefined ? undefined : `Added to ${elsewhere === null ? "the backlog" : labelOf(elsewhere!)}`);
+      const hidden = list.length === 1 && !inView(list[0]!);
+      const where = elsewhere === undefined ? "" : ` to ${elsewhere === null ? "the backlog" : labelOf(elsewhere!)}`;
+      await history.create(list, hidden ? `Added${where}, outside this view` : where ? `Added${where}` : undefined);
     });
     adding.current = work.catch(() => {});
     run("Couldn't add the todo", work);
@@ -180,8 +187,9 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
   function goTo(todo: Todo) {
     refocus.current = todo.id;
     if (todo.done && settings.hideDone) update({ hideDone: false });
-    if (todo.date === null) update({ backlogOpen: true, categoryId: null });
-    else update({ date: todo.date, categoryId: null, ...(view === "workweek" && !chunkDays(view, todo.date).includes(todo.date) ? { view: "week" as const } : {}) });
+    const viewId = inView(todo) ? settings.viewId : null;
+    if (todo.date === null) update({ backlogOpen: true, viewId });
+    else update({ date: todo.date, viewId, ...(view === "workweek" && !chunkDays(view, todo.date).includes(todo.date) ? { view: "week" as const } : {}) });
   }
 
   function switchView(next: View) {
@@ -282,6 +290,14 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
     if (action) {
       e.preventDefault();
       return onShortcut(action);
+    }
+    // Alt+0 is everything, Alt+1..9 the views in tab order. Not with Ctrl: that is AltGr.
+    if (e.altKey && !command) {
+      const n = /^Digit(\d)$/.exec(e.code)?.[1];
+      const next = n === "0" ? null : settings.views[Number(n) - 1]?.id;
+      if (n === undefined || next === undefined) return;
+      e.preventDefault();
+      return update({ viewId: next });
     }
     if (e.altKey) return;
     if (command) {
@@ -416,7 +432,7 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
   const commands: Command[] = [
     { label: "Go to today", hint: "Ctrl+Shift+H", run: () => setAnchor(now) },
     { label: "Go to date…", keywords: "calendar jump", hint: "G", run: () => setPanel("calendar") },
-    ...VIEWS.map((v, i) => ({ label: `${v.label} view`, hint: String(i + 1), run: () => switchView(v.view) })),
+    ...VIEWS.map((v, i) => ({ label: `${v.label} layout`, hint: String(i + 1), run: () => switchView(v.view) })),
     { label: "Week review", keywords: "stats summary progress", hint: "R", run: () => setPanel("review") },
     { label: settings.hideDone ? "Show done todos" : "Hide done todos", run: () => update({ hideDone: !settings.hideDone }) },
     { label: settings.backlogOpen ? "Collapse backlog" : "Open backlog", run: () => update({ backlogOpen: !settings.backlogOpen }) },
@@ -425,8 +441,9 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
     { label: "New series", keywords: "repeat recurring", run: () => setPanel("new-series") },
     { label: "Series", keywords: "repeat recurring", run: () => setPanel("series") },
     { label: "Categories", keywords: "colors", run: () => setPanel("categories") },
-    ...(categories ?? []).map((c) => ({ label: `Filter: ${c.name}`, run: () => update({ categoryId: c.id }) })),
-    ...(filter ? [{ label: "Clear filter", run: () => update({ categoryId: null }) }] : []),
+    ...(picked ? [{ label: "View: All", hint: "Alt+0", run: () => update({ viewId: null }) }] : []),
+    ...settings.views.map((v, i) => ({ label: `View: ${v.name}`, hint: i < 9 ? `Alt+${i + 1}` : undefined, run: () => update({ viewId: v.id }) })),
+    { label: "New view", keywords: "categories filter", run: () => setViewDraft("new") },
     { label: "Light theme", run: () => update({ theme: "light" }) },
     { label: "Dark theme", run: () => update({ theme: "dark" }) },
     { label: "System theme", run: () => update({ theme: "system" }) },
@@ -450,6 +467,7 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
     <PlannerContext.Provider value={actions}>
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
         <div className="planner">
+          <ViewBar categories={categories ?? []} onEdit={setViewDraft} />
           <nav className="toolbar" aria-label="Navigation">
             <div className="nav-arrows">
               <button type="button" className="arrow" aria-label={`Previous ${unit}`} onClick={() => setAnchor(stepChunk(view, anchor, -1))}>
@@ -472,7 +490,7 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
             <button type="button" className="arrow" aria-label="Search and commands" title="Search and commands (Ctrl+K)" onClick={() => setPanel("palette")}>
               <Icon d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9ZM10.5 10.5 13.5 13.5" />
             </button>
-            <div className="views" role="group" aria-label="View">
+            <div className="layouts" role="group" aria-label="Layout">
               {VIEWS.map((v) => (
                 <button key={v.view} type="button" aria-pressed={view === v.view} onClick={() => switchView(v.view)}>
                   {v.label}
@@ -488,14 +506,6 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
             <button type="button" className="quiet" aria-pressed={settings.hideDone} onClick={() => update({ hideDone: !settings.hideDone })}>
               {settings.hideDone ? "Show done" : "Hide done"}
             </button>
-            <select className="filter" aria-label="Category filter" value={filter ?? ""} onChange={(e) => update({ categoryId: e.target.value || null })}>
-              <option value="">All categories</option>
-              {(categories ?? []).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
             <button type="button" className="quiet help-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (Ctrl+Shift+?)" onClick={() => setPanel("help")}>
               ?
             </button>
@@ -513,6 +523,17 @@ export function Planner({ onOpenSettings }: { onOpenSettings: () => void }) {
           <Backlog todos={backlog} hideDone={settings.hideDone} />
         </div>
         <DragOverlay dropAnimation={null}>{dragging && <div className="todo drag-overlay">{dragging.title}</div>}</DragOverlay>
+        {viewDraft && (
+          <ViewEditor
+            view={viewDraft === "new" ? null : viewDraft}
+            categories={categories ?? []}
+            onCategories={() => {
+              setViewDraft(null);
+              setPanel("categories");
+            }}
+            onClose={closeViewDraft}
+          />
+        )}
         {editing && <TodoEditor key={editing.id} todo={editing} onClose={closeEditor} />}
         {menu && "todo" in menu && <Menu x={menu.x} y={menu.y} label={menu.todo.title} items={todoMenu(menu.todo)} onClose={closeMenu} />}
         {menu && "date" in menu && <Menu x={menu.x} y={menu.y} label={labelOf(menu.date)} items={dayMenu(menu.date)} onClose={closeMenu} />}

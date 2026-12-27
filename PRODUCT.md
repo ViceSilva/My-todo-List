@@ -23,7 +23,7 @@ A single-person planner built around a week of side-by-side day columns, the way
 ## Operating Context
 
 - Used throughout the day on a Windows desktop: glancing at the week, adding todos, ticking them done, and dragging them between days and the backlog.
-- Views: Week (Mon–Sun), Workweek (Mon–Fri) and Day. Arrows move one chunk at a time; weeks start on Monday.
+- Layouts: Week (Mon–Sun), Workweek (Mon–Fri) and Day. Arrows move one chunk at a time; weeks start on Monday.
 - Keyboard shortcuts work when no text field is focused: TeuxDeux's (`[` `]`, `Ctrl+[` `Ctrl+]`, `Ctrl+Shift+H`, `Ctrl+Shift+?`), plus keys to walk, move, complete and search todos (listed in the in-app help).
 - All dates follow Chile time (America/Santiago). Rollover runs shortly after midnight, and the client never runs rollover or series generation itself.
 - Source documents: spec `Tab 1.md`, `docs/architecture.md`, vocabulary `GLOSSARY.md`, decisions `docs/adr/`.
@@ -32,7 +32,8 @@ A single-person planner built around a week of side-by-side day columns, the way
 
 - **Todos:** title, optional description, start time, duration and one category, plus an overdue behavior (Move forward or Stay) and a done state. Clicking a todo toggles done. A todo starting with `#` is a section heading; `---` is a divider.
 - **Ordering:** untimed todos come first in manual drag order, then timed todos sorted by start time. Timed todos can't be dragged within a day. In the backlog everything follows manual order.
-- **Categories:** color-coded; a filter applies to every view and the backlog. Deleting a category leaves its todos uncategorized.
+- **Categories:** color-coded. Deleting a category leaves its todos uncategorized.
+- **Views:** named sets of categories, picked from tabs above the planner; a view applies to every layout and the backlog. A todo added in a view takes its first category. Desktop only, kept in the local settings file.
 - **Series:** five rules (daily, workdays, chosen weekdays, biweekly, monthly). The title belongs to the series; other fields can be overridden per instance.
 - **Light and dark mode** are required. The theme follows the OS unless the user picks one.
 - **Terminology is fixed by `GLOSSARY.md`.** Use Todo (not task), Backlog (not inbox), Done (not completed), Series and Instance (not recurring todo or occurrence), and Category (not tag).

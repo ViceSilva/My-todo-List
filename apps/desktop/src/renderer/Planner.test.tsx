@@ -33,7 +33,7 @@ describe("Planner", () => {
     expect(days).toEqual(["Mon, Nov 30", "Tue, Dec 1", "Wed, Dec 2", "Thu, Dec 3", "Fri, Dec 4", "Sat, Dec 5", "Sun, Dec 6", "Backlog"]);
     expect(titlesIn(column("Tue, Dec 1"))).toEqual(["Call mom", "Write report", "Dentist"]);
     expect(titlesIn(column("Sun, Dec 6"))).toEqual(["Gym"]);
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-30", "2026-12-06", undefined);
+    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-30", "2026-12-06");
   });
 
   it("arrows move one chunk of the current view, and the view can be switched", async () => {
@@ -43,7 +43,7 @@ describe("Planner", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Next week" }));
     await screen.findByRole("region", { name: "Mon, Dec 7" });
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-12-07", "2026-12-13", undefined);
+    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-12-07", "2026-12-13");
 
     fireEvent.click(screen.getByRole("button", { name: "Workweek" }));
     await vi.waitFor(() => expect(screen.getAllByRole("region")).toHaveLength(6));
@@ -52,7 +52,7 @@ describe("Planner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     await screen.findByRole("region", { name: "Mon, Nov 23" });
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-23", "2026-11-27", undefined);
+    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-23", "2026-11-27");
 
     // The day view starts on the Monday shown, then steps a day at a time.
     fireEvent.click(screen.getByRole("button", { name: "Day" }));

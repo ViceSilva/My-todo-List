@@ -14,6 +14,7 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: "Ctrl + Shift + Z", action: "Redo" },
   { keys: "N", action: "New todo (today)" },
   { keys: "1 / 2 / 3", action: "Week, workweek, day" },
+  { keys: "Alt + 1…9", action: "Switch view (Alt + 0 shows everything)" },
   { keys: "G", action: "Go to a date" },
   { keys: "R", action: "Week review" },
   { keys: "Arrows / H J K L", action: "Move between todos" },

@@ -26,6 +26,11 @@ deploy/         production docker compose: Postgres, server, Caddy (HTTPS + HSTS
 `# Morning` is a section heading and `---` is a divider. `Ctrl+Alt+Space` opens a quick-add box over any program
 while the app is running.
 
+**Views.** The tabs above the week show only the categories you choose: make a Personal view with Home and Sports, a
+Food view with only food, and so on. `+ New view` creates one, double-click a tab to edit it, right-click to reorder,
+and `Alt+1`…`Alt+9` switch (`Alt+0` shows everything). A todo added inside a view takes its first category. Views are
+kept on this computer.
+
 **Around the week.** `Ctrl+K` searches every todo, jumps to a date or runs a command. Right-click a todo or a day
 for its actions. `Ctrl+Z` undoes. There is also a month calendar (`G`), a week review you can copy as text (`R`) and
 a 25-minute focus timer (`F`). Press `Ctrl+Shift+?` for every shortcut.

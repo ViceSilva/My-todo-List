@@ -64,13 +64,14 @@ _Avoid_: Exception, skip
 
 ### Viewing
 
-**View**:
-A layout of day columns: Week (Mon–Sun), Workweek (Mon–Fri) or Day.
-_Avoid_: Mode, layout
+**Layout**:
+The arrangement of day columns: Week (Mon–Sun), Workweek (Mon–Fri) or Day.
+_Avoid_: Mode
 
 **Chunk**:
-The span of days one view shows at once, and so the step one arrow press moves.
+The span of days one layout shows at once, and so the step one arrow press moves.
 _Avoid_: Page, period
 
-**Filter**:
-Showing only the todos of one selected category, across every view and the backlog.
+**View**:
+A named set of categories the user saves; picking it shows only their todos, across every layout and the backlog. Kept per device.
+_Avoid_: Filter, workspace, board

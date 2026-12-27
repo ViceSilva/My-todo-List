@@ -253,7 +253,7 @@ button.quiet:hover:not(:disabled) {
   font-size: 13px;
 }
 
-.toolbar > .views {
+.toolbar > .layouts {
   margin-right: 12px;
 }
 
@@ -309,12 +309,12 @@ button.quiet:hover:not(:disabled) {
   font-size: 12px;
 }
 
-.views {
+.layouts {
   display: flex;
   gap: 2px;
 }
 
-.views button {
+.layouts button {
   border: none;
   background: transparent;
   color: var(--muted);
@@ -324,11 +324,11 @@ button.quiet:hover:not(:disabled) {
   letter-spacing: 0.08em;
 }
 
-.views button:hover:not(:disabled) {
+.layouts button:hover:not(:disabled) {
   color: var(--text);
 }
 
-.views button[aria-pressed="true"] {
+.layouts button[aria-pressed="true"] {
   color: var(--text);
   font-weight: 600;
   background: var(--hover);
@@ -729,7 +729,6 @@ button:disabled {
   box-shadow: inset 3px 0 0 var(--cat);
 }
 
-.toolbar select.filter,
 .topbar select.theme {
   height: 28px;
   padding: 0 4px 0 8px;
@@ -744,21 +743,15 @@ button:disabled {
     color 100ms ease;
 }
 
-.toolbar select.filter {
-  margin-left: 4px;
-}
-
 .topbar select.theme {
   border-color: transparent;
 }
 
-.toolbar select.filter:hover,
 .topbar select.theme:hover {
   border-color: var(--field-border);
   color: var(--text);
 }
 
-.toolbar select.filter option,
 .topbar select.theme option {
   background: var(--surface);
   color: var(--text);
@@ -1604,7 +1597,7 @@ button.sync-badge {
 
 /* Narrow windows keep the columns and drop the chrome. */
 @media (max-width: 900px) {
-  .toolbar .views button {
+  .toolbar .layouts button {
     padding: 5px 6px;
     letter-spacing: 0;
   }
@@ -1638,4 +1631,85 @@ button.sync-badge {
   *::after {
     animation: none !important;
   }
+}
+
+/* ---- Views: the tabs that pick which categories are on screen ---------------- */
+
+.view-bar {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  overflow-x: auto;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.view-bar button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 9px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.view-bar button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.view-bar button[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.view-bar button:focus-visible {
+  outline-offset: -2px;
+}
+
+.view-bar .new-view {
+  font-size: 13px;
+}
+
+.dots {
+  display: flex;
+  gap: 3px;
+}
+
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.editor fieldset.view-categories {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.view-categories legend {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.editor .view-categories label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.editor .view-categories .dot {
+  width: 10px;
+  height: 10px;
 }

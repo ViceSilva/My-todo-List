@@ -121,8 +121,8 @@ The UI only reads from the local database and only writes through the sync engin
 
 **Desktop app layers:**
 
-1. **Views:** `WeekView`, `WorkweekView`, `DayView`, `DayColumn`, `TodoItem`, `Backlog` (collapsible), `CategoryFilter`, `TodoEditor`, `SeriesEditor`, `ShortcutsHelp`.
-2. **State:** SQLite queries per visible date range plus the backlog. They run in the main process and reach the React UI over IPC. After every local write or pull, the main process emits a change event and the UI queries again. The category filter is applied in the query. UI-only state (current view, date, filter, theme) is kept in a small store and saved to a local settings file.
+1. **Views:** `WeekView`, `WorkweekView`, `DayView`, `DayColumn`, `TodoItem`, `Backlog` (collapsible), `ViewBar`, `ViewEditor`, `TodoEditor`, `SeriesEditor`, `ShortcutsHelp`.
+2. **State:** SQLite queries per visible date range plus the backlog. They run in the main process and reach the React UI over IPC. After every local write or pull, the main process emits a change event and the UI queries again. The picked view filters the query results in the renderer. UI-only state (layout, date, views, theme) is kept in a small store and saved to a local settings file.
 3. **Actions:** functions such as `createTodo`, `moveTodo`, `toggleDone` and `editSeries`. Each writes the local row and the outbox entry together in one SQLite transaction.
 4. **Sync engine** (`packages/core`): the outbox, push, pull, the WebSocket client and the rebase step.
 5. **Storage adapter:** better-sqlite3 on desktop, implementing an interface defined in `packages/core`.

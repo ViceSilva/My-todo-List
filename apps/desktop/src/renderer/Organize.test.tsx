@@ -190,50 +190,6 @@ describe("series", () => {
   });
 });
 
-describe("category filter", () => {
-  it("shows only one category's todos on the days and in the backlog, and remembers the choice", async () => {
-    const bridge = fakeBridge([
-      todo({ title: "Report", category_id: "c1" }),
-      todo({ title: "Groceries" }),
-      todo({ title: "Plan Q1", date: null, category_id: "c1" }),
-      todo({ title: "Someday", date: null }),
-    ]);
-    render(<App api={bridge} />);
-    await screen.findByText("Groceries");
-
-    fireEvent.change(screen.getByRole("combobox", { name: "Category filter" }), { target: { value: "c1" } });
-    await vi.waitFor(() => expect(screen.queryByText("Groceries")).toBeNull());
-    expect(screen.getByText("Report")).toBeTruthy();
-    expect(screen.getByText("Plan Q1")).toBeTruthy();
-    expect(screen.queryByText("Someday")).toBeNull();
-    expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-11-30", "2026-12-06", "c1");
-    expect(bridge.backlog).toHaveBeenLastCalledWith("c1");
-    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ categoryId: "c1" }));
-
-    // The filter holds across views.
-    fireEvent.click(screen.getByRole("button", { name: "Day" }));
-    await vi.waitFor(() => expect(bridge.todosBetween).toHaveBeenLastCalledWith("2026-12-01", "2026-12-01", "c1"));
-
-    fireEvent.change(screen.getByRole("combobox", { name: "Category filter" }), { target: { value: "" } });
-    await screen.findByText("Someday");
-    expect(bridge.backlog).toHaveBeenLastCalledWith(undefined);
-  });
-
-  it("starts filtered by the saved category, or unfiltered when that category is gone", async () => {
-    const kept = fakeBridge([todo({ title: "Report", category_id: "c1" }), todo({ title: "Groceries" })], { settings: { categoryId: "c1" } });
-    render(<App api={kept} />);
-    await screen.findByText("Report");
-    expect(screen.queryByText("Groceries")).toBeNull();
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Category filter" }).value).toBe("c1");
-    cleanup();
-
-    const gone = fakeBridge([todo({ title: "Groceries" })], { settings: { categoryId: "deleted" } });
-    render(<App api={gone} />);
-    await screen.findByText("Groceries");
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Category filter" }).value).toBe("");
-  });
-});
-
 describe("themes", () => {
   it("applies the saved theme at start, and switching it applies and saves it", async () => {
     const bridge = fakeBridge([], { settings: { theme: "dark" } });

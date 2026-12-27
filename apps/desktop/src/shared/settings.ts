@@ -5,14 +5,25 @@ export type Theme = "system" | "light" | "dark";
 export type Accent = "red" | "blue" | "green" | "violet" | "amber" | "graphite";
 export type Density = "comfortable" | "compact";
 
+/** A named set of categories; the planner shows only their todos while it is picked. */
+export interface SavedView {
+  id: string;
+  name: string;
+  /** New todos added in the view take the first one. */
+  categoryIds: string[];
+  /** Also show todos that have no category. */
+  uncategorized: boolean;
+}
+
 export const ACCENTS: readonly Accent[] = ["red", "blue", "green", "violet", "amber", "graphite"];
 
 export interface Settings {
   view: View;
   /** Any date in the shown chunk; null = today. */
   date: string | null;
-  /** Category filter; null = all todos. */
-  categoryId: string | null;
+  views: SavedView[];
+  /** The picked view; null = all todos. */
+  viewId: string | null;
   backlogOpen: boolean;
   /** Hide completed todos from the planner. */
   hideDone: boolean;
@@ -33,7 +44,8 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   view: "week",
   date: null,
-  categoryId: null,
+  views: [],
+  viewId: null,
   backlogOpen: true,
   hideDone: false,
   theme: "system",
@@ -51,6 +63,23 @@ const THEMES: readonly unknown[] = ["system", "light", "dark"];
 const DENSITIES: readonly unknown[] = ["comfortable", "compact"];
 const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 
+const isSavedView = (v: unknown): v is SavedView => {
+  const r = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  return (
+    typeof r["id"] === "string" &&
+    typeof r["name"] === "string" &&
+    Array.isArray(r["categoryIds"]) &&
+    r["categoryIds"].every((c) => typeof c === "string") &&
+    typeof r["uncategorized"] === "boolean"
+  );
+};
+
+/** The list itself when every entry is valid (parseSettings compares by identity). */
+function readViews(v: unknown): SavedView[] {
+  if (!Array.isArray(v)) return DEFAULT_SETTINGS.views;
+  return v.every(isSavedView) ? v : v.filter(isSavedView);
+}
+
 /** Each field of `raw` that is valid, defaults for the rest. */
 export function readSettings(raw: unknown): Settings {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
@@ -60,7 +89,8 @@ export function readSettings(raw: unknown): Settings {
   return {
     view: oneOf("view", VIEWS),
     date: isDate(r["date"]) ? r["date"] : d.date,
-    categoryId: typeof r["categoryId"] === "string" ? r["categoryId"] : d.categoryId,
+    views: readViews(r["views"]),
+    viewId: typeof r["viewId"] === "string" ? r["viewId"] : d.viewId,
     backlogOpen: flag("backlogOpen"),
     hideDone: flag("hideDone"),
     theme: oneOf("theme", THEMES),
